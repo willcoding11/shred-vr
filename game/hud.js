@@ -1,6 +1,17 @@
 // In-headset UI: a canvas-textured HUD panel, a pointable menu panel and a comfort vignette.
 import * as THREE from 'three';
 
+// Greedy word wrap on ' · ' and spaces, in the canvas's current font.
+function wrap(g, text, maxW) {
+  const words = text.split(' '), out = [];
+  let line = '';
+  for (const w of words) {
+    const t = line ? line + ' ' + w : w;
+    if (line && g.measureText(t).width > maxW) { out.push(line); line = w; } else line = t;
+  }
+  if (line) out.push(line);
+  return out.map((l) => l.replace(/^· /, '').replace(/ ·$/, ''));
+}
 function roundRect(g, x, y, w, h, r) {
   g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r);
   g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath();
@@ -52,10 +63,16 @@ export class Hud {
     g.textAlign = 'center'; g.textBaseline = 'alphabetic';
     if (live) {
       g.fillStyle = 'rgba(255,255,255,0.96)'; g.font = '800 42px Inter, system-ui, sans-serif';
-      g.fillText(this.msg, W / 2, this.sub ? 72 : 92);
-      if (this.sub) {
-        g.fillStyle = 'rgba(255,255,255,0.6)'; g.font = '600 24px Inter, system-ui, sans-serif';
-        g.fillText(this.sub, W / 2, 112);
+      // The sub line wraps onto a second line (smaller) when it is too long, e.g. the controls hint.
+      g.font = '600 24px Inter, system-ui, sans-serif';
+      const lines = this.sub ? wrap(g, this.sub, W - 40) : [];
+      if (lines.length > 1) g.font = '600 21px Inter, system-ui, sans-serif';
+      const sub = lines.length > 1 ? wrap(g, this.sub, W - 40).slice(0, 2) : lines;
+      g.fillStyle = 'rgba(255,255,255,0.96)'; g.font = '800 42px Inter, system-ui, sans-serif';
+      g.fillText(this.msg, W / 2, sub.length > 1 ? 56 : this.sub ? 72 : 92);
+      if (sub.length) {
+        g.fillStyle = 'rgba(255,255,255,0.7)'; g.font = sub.length > 1 ? '600 21px Inter, system-ui, sans-serif' : '600 24px Inter, system-ui, sans-serif';
+        sub.forEach((t, i) => g.fillText(t, W / 2, (sub.length > 1 ? 96 : 112) + i * 28));
       }
     }
     if (this.fps) {

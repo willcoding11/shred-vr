@@ -66,6 +66,11 @@
   <div class="drawer-head"><h2>Settings</h2><button id="btnCloseSettings" class="btn icon" aria-label="Close">✕</button></div>
   <div class="drawer-body">
     <section>
+      <h3>Controls</h3>
+      <label>Scheme <select id="setControls"><option value="lean">Lean — tilt or lean to carve, trigger push, grip brake</option><option value="feet">Feet — classic, the controllers are your bindings</option></select></label>
+      <p class="note">Lean is the default and the easy one. Feet is the original hands-are-your-feet model, for the purist.</p>
+    </section>
+    <section>
       <h3>Stance</h3>
       <label>Lead foot <select id="setStance"><option value="regular">Regular (left foot forward)</option><option value="goofy">Goofy (right foot forward)</option></select></label>
       <label>Board length <input id="setBoardLen" type="range" min="1.2" max="1.8" step="0.05" /><output></output></label>
@@ -106,7 +111,19 @@
   <div class="drawer-head"><h2>Controls</h2><button id="btnCloseHelp" class="btn icon" aria-label="Close">✕</button></div>
   <div class="drawer-body">
     <section>
-      <h3>The board is between your hands</h3>
+      <h3>Lean controls (default)</h3>
+      <ul class="keys">
+        <li><b>Start</b> You spawn on the board, already riding, facing down the hill. Stand naturally for a second: that height and controller angle become "neutral".</li>
+        <li><b>Carve</b> Tilt both controllers like handlebars (right hand down turns right), or lean your head and body sideways, or push the left stick. The more you tilt, the harder the carve.</li>
+        <li><b>Speed</b> Trigger pushes you along &middot; grip brakes &middot; crouch to tuck and go faster. Left stick forward/back also pushes/brakes.</li>
+        <li><b>Jump</b> A.</li>
+        <li><b>Turn around</b> Right stick left/right snaps your view 30&deg;. The camera never turns on its own.</li>
+        <li><b>Back / restart</b> X goes back to the last checkpoint, X twice quickly restarts. B or Y opens the menu (switch to classic Feet controls there).</li>
+        <li><b>Chairlifts</b> Ride into a lift's bottom station and you are on the chair automatically. Steady ride up, then you are dropped at the top already riding. Trigger skips to the top.</li>
+      </ul>
+    </section>
+    <section>
+      <h3>Feet controls (classic): the board is between your hands</h3>
       <ul class="keys">
         <li><b>Position</b> Each controller is a binding. Move your hands and the board moves with them, in all three dimensions. Lift it and you are in the air.</li>
         <li><b>Calibration</b> The first pose you hold becomes "board flat". Pull a trigger any time to re-take it, or use the menu.</li>
@@ -119,7 +136,7 @@
         <li><b>Nose and tail</b> The board only touches where it touches. Press the nose in to plough and scrub speed; sit back and the nose lifts clear.</li>
         <li><b>Slow motion</b> Hold either grip. Everything slows but the clock keeps running in real time, so it buys you control, not a better result. It is what makes a hand-driven landing catchable.</li>
         <li><b>Buttons</b> Trigger recalibrates · A or X puts you back at the start, tapped twice resets the clock too · B or Y opens the menu.</li>
-        <li><b>Chairlifts</b> Come to a stop anywhere near a base station and a chair picks you up. Pull a trigger on the way up to skip straight to the top.</li>
+        <li><b>Chairlifts</b> Ride into a base station and a chair picks you up. Pull a trigger on the way up to skip straight to the top.</li>
         <li><b>Hand tracking</b> Pinch index for the trigger, middle for the menu, ring to go back to the start, little finger for slow motion.</li>
       </ul>
     </section>
@@ -137,6 +154,6 @@
   </div>
 </aside>
 
-<script type="module" src="./main.js?v=1"></script>
+<script type="module" src="./main.js?v=2"></script>
 </body>
 </html>

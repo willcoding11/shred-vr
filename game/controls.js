@@ -48,6 +48,9 @@ export class BoardControls {
     this.buttons = { trigger: [false, false], grip: [false, false], a: false, b: false, x: false, y: false };
     this.prevButtons = { trigger: [false, false], grip: [false, false], a: false, b: false, x: false, y: false };
     this.pressed = { trigger: [false, false], grip: [false, false], a: false, b: false, x: false, y: false };
+    // Analog values and thumbsticks, for the Lean scheme (lean.js). Index 0 is the left hand.
+    this.analog = { trigger: [0, 0], grip: [0, 0] };
+    this.sticks = [{ x: 0, y: 0 }, { x: 0, y: 0 }];
     this._tmp = new THREE.Vector3(); this._tmp2 = new THREE.Vector3(); this._tmp3 = new THREE.Vector3();
     this._qi = new THREE.Quaternion();
     this.setupXR();
@@ -109,7 +112,10 @@ export class BoardControls {
       seen[h] = true;
       this.readButtons(h, src, hand);
     }
-    for (let i = 0; i < 2; i++) if (!seen[i]) this.hands[i] = null;
+    for (let i = 0; i < 2; i++) if (!seen[i]) {
+      this.hands[i] = null;
+      this.analog.trigger[i] = 0; this.analog.grip[i] = 0; this.sticks[i].x = 0; this.sticks[i].y = 0;
+    }
     this.edgeButtons();
 
     if (!this.hands[0] || !this.hands[1]) { this.rawPose.valid = false; this.pose.valid = false; return this.pose; }
@@ -123,6 +129,11 @@ export class BoardControls {
       const b = gp.buttons;
       this.buttons.trigger[h] = !!b[0]?.pressed;
       this.buttons.grip[h] = !!b[1]?.pressed;
+      this.analog.trigger[h] = b[0] ? (b[0].value || (b[0].pressed ? 1 : 0)) : 0;
+      this.analog.grip[h] = b[1] ? (b[1].value || (b[1].pressed ? 1 : 0)) : 0;
+      const ax = gp.axes || [];
+      const o = ax.length >= 4 ? 2 : 0;
+      this.sticks[h].x = ax[o] || 0; this.sticks[h].y = ax[o + 1] || 0;
       if (h === 1) { this.buttons.a = !!b[4]?.pressed; this.buttons.b = !!b[5]?.pressed; }
       else { this.buttons.x = !!b[4]?.pressed; this.buttons.y = !!b[5]?.pressed; }
       return;
@@ -147,6 +158,9 @@ export class BoardControls {
     if (h === 1) { this.buttons.b = menu; this.buttons.a = gate; }
     else { this.buttons.y = menu; this.buttons.x = gate; }
     this.buttons.grip[h] = rest;
+    this.analog.trigger[h] = this.buttons.trigger[h] ? 1 : 0;
+    this.analog.grip[h] = rest ? 1 : 0;
+    this.sticks[h].x = 0; this.sticks[h].y = 0;
   }
 
   edgeButtons() {

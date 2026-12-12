@@ -16,12 +16,10 @@ import { BoardControls } from './controls.js?v=2';
 import { Hud, VrMenu, Vignette, fmtTime } from './hud.js?v=2';
 import { GameAudio } from './audio.js';
 import { Walker } from './walk.js';
-import { LeanRider, LEAN } from './lean.js?v=2';
 
 const DEFAULTS = {
   regular: true, vignette: 0.6, realism: 'real', shadows: true, snowfall: true, legRate: 13, relief: 1, quality: 'fast', detail: 1,
   rollGain: 1.0, smoothing: 0.06, sound: true, pixelRatio: 1, boardLength: 1.5, slowMoScale: 0.35,
-  controlMode: 'lean',     // 'lean' (tilt/lean to steer, trigger push, grip brake) or 'feet' (classic)
 };
 const settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('shred.settings') || '{}') };
 const saveSettings = () => localStorage.setItem('shred.settings', JSON.stringify(settings));
@@ -89,11 +87,9 @@ let walkFrames = 0;   // how many frames the walker has owned the rig; a diagnos
 let spatial = new Map();
 let lifts = null, liftRide = null, liftDwell = 0;
 let phase = 'idle';                 // idle (not in VR) | riding | lift | finished
-// Lean controls (lean.js) and the snap-turn angle of the rig. The classic "feet" scheme needs the
-// rig to stay unrotated (it reads hand positions as world positions), so rigYaw is 0 there.
-const lean = new LeanRider();
+// The rig's yaw. It is 0 -- the world never turns you -- except for the single snap, under a fade,
+// that faces you up a chairlift or down the hill at its top. worldPose() accounts for it.
 let rigYaw = 0;
-const isLean = () => settings.controlMode !== 'feet';
 let runTime = 0, timerOn = false, checkpoint = null, best = null;
 let flash = 0;
 let inXR = false, mapsList = [], telemetryT = 0, propSyncT = 0, settleT = 0;
@@ -239,15 +235,14 @@ function applyRealism() {
 }
 
 // ---------------- chairlifts ----------------
-// Stopping anywhere near a base station gets you scooped up, because hunting for a "board" button
-// while standing in a lift queue is not what anyone wants to be doing.
-// Boarding is automatic: ride into the base area and you are on the chair. One short fade covers
-// the step from the snow to the seat, and the view snaps (once, under the fade) to face up the line.
+// Boarding is automatic: ride into the base area of a lift and you are on the chair, at any speed.
+// One short fade covers the step from the snow to the seat, and the view snaps (once, under the
+// fade) to face up the line. The ride itself runs at a constant speed and never turns the view.
 function boardLift(line) {
   liftRide = { line, t: 0.004 };
   phase = 'lift';
   flash = 1;
-  if (isLean()) faceWorld(line.dir.x, line.dir.z, false);
+  faceWorld(line.dir.x, line.dir.z, false);
   spray.emit(rider, 0);
   controls.rumble(0.25, 0.5);
   hud.message(line.name, 'Sit back and enjoy the ride. Trigger skips to the top', 4);
@@ -255,13 +250,12 @@ function boardLift(line) {
 
 function stepLift(dtReal) {
   const L = liftRide;
-  if (controls.pressed.trigger[0] || controls.pressed.trigger[1] || controls.pressed.a || controls.pressed.x) L.t = 1;
+  if (controls.pressed.trigger[0] || controls.pressed.trigger[1]) L.t = 1;
   else L.t += (LIFT.speed / L.line.len) * dtReal;
   if (L.t >= 1) { unloadLift(); return; }
   seatAt(L.line, L.t, tmpV);
   // Put your head where a seated person's head would be and let your feet -- and the board --
   // hang under the chair, which is what they do.
-  // The ride runs at a constant speed along the line and the view never turns.
   rig.position.set(tmpV.x, tmpV.y + 0.78 - controls.head.pos.y, tmpV.z);
   rig.rotation.set(0, rigYaw, 0);
   // Keep the rider (and so terrain detail, chair culling and the HUD) with you on the way up.
@@ -273,19 +267,37 @@ function stepLift(dtReal) {
 function unloadLift() {
   const line = liftRide.line; liftRide = null;
   const spot = unloadSpot(line, terrain);
+  dropAtTop(spot, 'Top of ' + line.name);
+}
+
+// Put the rider on the snow at `spot`, facing down the fall line and already rolling. Used for the
+// lift drop-off and for "Back to the top". The spot becomes the respawn checkpoint.
+function dropAtTop(spot, title) {
   flash = 1;
-  if (isLean()) {
-    // Off the chair already riding: facing down the fall line, board under you, moving.
-    const d = fallLine(spot.x, spot.z);
-    faceWorld(d.x, d.z, false);
-    lean.setHeading(d.x, d.z);
-    leanPrepare();
-    rider.reset(spot.x, spot.z, 0, lean.pose);
-    rider.vel.set(d.x * 5, 0, d.z * 5);
-  } else rider.reset(spot.x, spot.z, 0, controls.pose);
-  legY = null; liftDwell = -2;             // do not get straight back on the one you just left
+  const d = fallLine(spot.x, spot.z);
+  faceWorld(d.x, d.z, false);
+  rider.reset(spot.x, spot.z, 0, worldPose(controls.pose));
+  rider.vel.set(d.x * 3, 0, d.z * 3);
+  checkpoint = { x: spot.x, z: spot.z, yaw: 0, dir: d };
+  liftRide = null; legY = null; liftDwell = -2;   // do not get straight back on a lift you just left
+  prevX = spot.x; prevZ = spot.z;
+  looseBoard.visible = false;
   phase = 'riding';
-  hud.message('Top of ' + line.name, 'Riding. Lean to carve', 2.5);
+  hud.message(title, 'Riding. Hold A to respawn here', 2.5);
+}
+
+// "Back to the top": the top of the lift whose base is nearest you. A map with no lifts has no top
+// but its start, so there it restarts the run.
+function backToTop() {
+  if (!map || !rider) return;
+  const lines = lifts ? lifts.lines : [];
+  if (!lines.length) { resetRun(); return; }
+  let best = lines[0], bd = Infinity;
+  for (const l of lines) {
+    const b = l.towers[0], d = (b.x - rider.boardPos.x) ** 2 + (b.z - rider.boardPos.z) ** 2;
+    if (d < bd) { bd = d; best = l; }
+  }
+  dropAtTop(unloadSpot(best, terrain), 'Top of ' + best.name);
 }
 
 // Downhill, as a horizontal unit vector, from the terrain normal. Falls back to +z (the way every
@@ -297,15 +309,13 @@ function fallLine(x, z) {
 }
 
 // Snap the view so the player's current gaze points along (dx, dz) in the world. Instant, never
-// animated: a smooth yaw is the classic VR sickness trigger. With keepHead the rider is shifted so
-// the head stays put in the world rather than swinging round the rig origin.
+// animated (a smooth yaw is the classic VR sickness trigger), and only ever under a fade.
 function faceWorld(dx, dz, keepHead = true) {
   const f = controls.head.fwd;
   const phi = Math.atan2(-f.x, -f.z);
   setRigYaw(Math.atan2(-dx, -dz) - phi, keepHead);
 }
 function setRigYaw(yaw, keepHead = true) {
-  if (!isLean()) { rigYaw = 0; return; }
   if (keepHead && rider) {
     const h = controls.head.pos;
     const a = tmpV2.set(h.x, 0, h.z).applyAxisAngle(Y_AXIS, rigYaw);
@@ -315,21 +325,26 @@ function setRigYaw(yaw, keepHead = true) {
   rigYaw = Math.atan2(Math.sin(yaw), Math.cos(yaw));
   rig.rotation.set(0, rigYaw, 0);
 }
-// Bring the lean pose up to date with the head before a reset puts the board under it.
-function leanPrepare() {
-  lean.head.copy(controls.head.pos).applyAxisAngle(Y_AXIS, rigYaw);
-  if (!lean.calibrated) lean.refHeadY = Math.max(0.9, controls.head.pos.y || 1.6);
-  lean.pose.center.set(lean.head.x, lean.refHeadY - LEAN.boardBelowHead, lean.head.z);
-  lean.pose.nose.copy(lean.heading); lean.pose.up.set(0, 1, 0);
-  lean.steer = 0;
+
+// The physics works in world space and the controls report rig space. They were the same thing
+// while the rig never rotated; after a lift snap they differ by a yaw, and only by a yaw. Rotating
+// the pose, the foot velocity and the head by it is a pure change of frame: the physics sees
+// exactly what it always saw, so the riding is unchanged. At rigYaw 0 this returns the inputs.
+const _wPose = { valid: false, center: new THREE.Vector3(), nose: new THREE.Vector3(), up: new THREE.Vector3() };
+const _wVel = new THREE.Vector3(), _wHead = new THREE.Vector3();
+function worldPose(p) {
+  if (!rigYaw || !p) return p;
+  _wPose.valid = p.valid;
+  _wPose.center.copy(p.center).applyAxisAngle(Y_AXIS, rigYaw);
+  _wPose.nose.copy(p.nose).applyAxisAngle(Y_AXIS, rigYaw);
+  _wPose.up.copy(p.up).applyAxisAngle(Y_AXIS, rigYaw);
+  return _wPose;
 }
+const worldVec = (v, out) => (!rigYaw || !v ? v : out.copy(v).applyAxisAngle(Y_AXIS, rigYaw));
 
 // ---------------- run control ----------------
-// An open mountain is somewhere you arrive, not a run you are dropped into. So on a freeride map
-// you start OUT of the bindings with the board lying beside you, and getting on it is something you
-// do with your hands. A level has a start gate and a clock and a finish: you start strapped in.
-// Every spawn, respawn and reset now puts you on the board, riding. Walking is no longer a start
-// state on any map, freeride included.
+// Every spawn, respawn and reset puts you on the board, riding. (Freeride maps used to start you on
+// foot beside the board; that start state is gone.)
 function startsOnFoot() { return false; }
 
 function parkBoard(x, z, yaw) {
@@ -339,32 +354,23 @@ function parkBoard(x, z, yaw) {
   looseBoard.visible = true;
 }
 
+// resetRun()      restart: back to the start, clock reset.
+// resetRun(true)  respawn: back to the last checkpoint (the last lift top / back-to-top), clock kept.
 function resetRun(toCheckpoint = false) {
   if (!map || !rider) return;
   const cp = toCheckpoint && checkpoint ? checkpoint : { x: map.start.x, z: map.start.z, yaw: map.start.yaw || 0 };
-  if (isLean()) {
-    const d = fallLine(cp.x, cp.z);
-    if (inXR) faceWorld(d.x, d.z, false);
-    lean.setHeading(d.x, d.z);
-    leanPrepare();
-    rider.reset(cp.x, cp.z, cp.yaw, lean.pose);
-  } else { rigYaw = 0; rig.rotation.set(0, 0, 0); rider.reset(cp.x, cp.z, cp.yaw, controls.pose); }
+  flash = Math.max(flash, inXR ? 0.8 : 0);
+  if (cp.dir) faceWorld(cp.dir.x, cp.dir.z, false);
+  else { rigYaw = 0; rig.rotation.set(0, 0, 0); }          // the start: exactly as it always was
+  rider.reset(cp.x, cp.z, cp.yaw, worldPose(controls.pose));
   liftRide = null;
   legY = null;
   prevX = cp.x; prevZ = cp.z;
   if (!toCheckpoint) { runTime = 0; timerOn = false; checkpoint = null; }
   clipHold = 0;
-  if (startsOnFoot()) {
-    // Beside you, not under you: an arm's reach to the side so it is obviously a thing to pick up.
-    walker.reset(cp.x, cp.z);
-    parkBoard(cp.x + 0.9, cp.z, cp.yaw);
-    phase = inXR ? 'walking' : 'idle';
-    if (inXR) hud.message(map.name, 'Hands in the snow to move. Both hands on the board and squeeze the grips to clip in', 7);
-  } else {
-    looseBoard.visible = false;
-    phase = inXR ? 'riding' : 'idle';
-    if (inXR) hud.message(toCheckpoint ? 'Back on the board' : map.name, isLean() ? LEAN_HINT : 'Point the nose downhill, or shove a dug-in edge to scoot off the mark', 5);
-  }
+  looseBoard.visible = false;
+  phase = inXR ? 'riding' : 'idle';
+  if (inXR) hud.message(toCheckpoint ? 'Respawned' : map.name, CONTROLS_HINT, 5);
 }
 
 // Strapping in: both hands ON the board and both grips SQUEEZED. Reaching for it is not the same
@@ -602,7 +608,7 @@ async function enterVR() {
       optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking', 'layers'],
     });
     session.addEventListener('end', () => {
-      inXR = false; phase = 'idle'; liftRide = null; rigYaw = 0; rig.rotation.set(0, 0, 0); lean.calibrated = false;
+      inXR = false; phase = 'idle'; liftRide = null; rigYaw = 0; rig.rotation.set(0, 0, 0); holdA = holdX = 0; holdRing.visible = false;
       $('vrBtn').textContent = 'Enter VR'; document.body.classList.remove('xr');
       hud.mesh.visible = false; menu.show(false);
       calibrated = false; sawHands = 0;        // re-arm auto-calibration for the next session
@@ -636,16 +642,20 @@ function markNoVr() {
 }
 
 // ---------------- VR menu ----------------
+// Open with B or Y. Point a controller and pull its trigger, OR move the highlight with either
+// thumbstick (up/down) and press A or X to choose. Stick left/right changes a value row.
+const vigName = () => (settings.vignette === 0 ? 'Off' : settings.vignette < 0.5 ? 'Low' : 'High');
 const MENU_ITEMS = () => [
-  { id: 'restart', label: 'Restart run' },
-  { id: 'controls', label: 'Controls', value: isLean() ? 'Lean (tilt / lean to steer)' : 'Feet (classic)' },
-  { id: 'recal', label: isLean() ? 'Recalibrate: stand tall, controllers level' : 'Recalibrate: hold the board flat' },
+  { id: 'close', label: 'Resume riding' },
+  { id: 'respawn', label: 'Respawn', value: checkpoint ? 'last lift top' : 'start, clock kept' },
+  { id: 'top', label: 'Back to the top', value: lifts && lifts.lines.length ? 'nearest lift' : 'start' },
+  { id: 'restart', label: 'Restart run', value: 'clock reset' },
+  { id: 'map', label: 'Map', value: map ? '◀ ' + map.name + ' ▶' : '', cycle: true },
+  { id: 'recal', label: 'Recalibrate: hold the board flat' },
   { id: 'hud', label: 'Recentre the display' },
-  { id: 'next', label: 'Next map', value: map ? map.name : '' },
-  { id: 'stance', label: 'Stance', value: settings.regular ? 'Regular (left foot forward)' : 'Goofy (right foot forward)' },
-  { id: 'realism', label: 'Realism', value: settings.realism === 'easy' ? 'Easy' : 'Real' },
-  { id: 'vignette', label: 'Comfort vignette', value: settings.vignette === 0 ? 'Off' : settings.vignette < 0.5 ? 'Low' : 'High' },
-  { id: 'close', label: 'Close' },
+  { id: 'stance', label: 'Stance', value: settings.regular ? 'Regular' : 'Goofy', cycle: true },
+  { id: 'realism', label: 'Realism', value: settings.realism === 'easy' ? 'Easy' : 'Real', cycle: true },
+  { id: 'vignette', label: 'Comfort vignette', value: vigName(), cycle: true },
 ];
 function faceViewer(mesh) {
   rig.updateMatrixWorld(true);
@@ -668,20 +678,28 @@ function openMenu() {
   menu.beamLength = 3;
   menu.show(true);
 }
-function menuAction(id) {
+function switchMap(step) {
+  const i = mapsList.findIndex((m) => m.id === map.id);
+  const n = mapsList[(i + step + mapsList.length) % mapsList.length];
+  if (n && n.id !== map.id) { loadMapById(n.id); live.send({ type: 'active', id: n.id }); }
+}
+// `step` is +1/-1 when a value row is changed with the stick, 0 when the row is chosen.
+function menuAction(id, step = 0) {
+  const refresh = () => menu.setItems(MENU_ITEMS());
   switch (id) {
-    case 'restart': menu.show(false); resetRun(); break;
-    case 'recal': menu.show(false);
-      if (isLean()) { lean.calibrate(controls); controls.calibrate(); placeHud(); hud.message('Calibrated', 'Standing height and level controllers saved', 1.6); }
-      else if (controls.calibrate()) { placeHud(); hud.message('Calibrated', 'That pose is now "board flat"', 1.6); }
-      break;
-    case 'controls': setControlMode(isLean() ? 'feet' : 'lean'); menu.setItems(MENU_ITEMS()); break;
-    case 'hud': menu.show(false); placeHud(); break;
-    case 'next': { const i = mapsList.findIndex((m) => m.id === map.id); const n = mapsList[(i + 1) % mapsList.length]; if (n) { loadMapById(n.id); live.send({ type: 'active', id: n.id }); } menu.setItems(MENU_ITEMS()); break; }
-    case 'stance': settings.regular = !settings.regular; saveSettings(); controls.settings.regular = settings.regular; $('setStance').value = settings.regular ? 'regular' : 'goofy'; menu.setItems(MENU_ITEMS()); break;
-    case 'realism': settings.realism = settings.realism === 'easy' ? 'real' : 'easy'; saveSettings(); applyRealism(); $('setRealism').value = settings.realism; menu.setItems(MENU_ITEMS()); break;
-    case 'vignette': settings.vignette = settings.vignette === 0 ? 0.35 : settings.vignette < 0.5 ? 0.8 : 0; saveSettings(); $('setVignette').value = settings.vignette; menu.setItems(MENU_ITEMS()); break;
     case 'close': menu.show(false); break;
+    case 'respawn': menu.show(false); resetRun(true); break;
+    case 'top': menu.show(false); backToTop(); break;
+    case 'restart': menu.show(false); resetRun(); break;
+    case 'map': switchMap(step || 1); setTimeout(refresh, 600); break;
+    case 'recal': menu.show(false); if (controls.calibrate()) { placeHud(); hud.message('Calibrated', 'That pose is now "board flat"', 1.6); } break;
+    case 'hud': menu.show(false); placeHud(); break;
+    case 'stance': settings.regular = !settings.regular; saveSettings(); controls.settings.regular = settings.regular; $('setStance').value = settings.regular ? 'regular' : 'goofy'; refresh(); break;
+    case 'realism': settings.realism = settings.realism === 'easy' ? 'real' : 'easy'; saveSettings(); applyRealism(); $('setRealism').value = settings.realism; refresh(); break;
+    case 'vignette': {
+      const lv = [0, 0.35, 0.8], k = settings.vignette === 0 ? 0 : settings.vignette < 0.5 ? 1 : 2;
+      settings.vignette = lv[(k + (step || 1) + 3) % 3]; saveSettings(); $('setVignette').value = settings.vignette; refresh(); break;
+    }
   }
 }
 
@@ -689,20 +707,57 @@ function menuAction(id) {
 const clock = new THREE.Clock();
 const FIXED = 1 / 120;
 let acc = 0, calibrated = false, sawHands = 0, slowMo = 1, legY = null, legVy = 0, bootSag = 0, onRail = 0;
-let lastGateTap = 0;
 const BOOT_AXIS = new THREE.Vector3(0, 0, 1);
 const tmpV = new THREE.Vector3(), tmpV2 = new THREE.Vector3(), tmpV3 = new THREE.Vector3(), _basis = new THREE.Matrix4();
-const Y_AXIS = new THREE.Vector3(0, 1, 0), _qYaw = new THREE.Quaternion();
-const LEAN_HINT = 'Tilt controllers or lean to carve · Trigger push · Grip brake · Crouch to tuck · A jump · Right stick snap turn';
-function setControlMode(m) {
-  settings.controlMode = m === 'feet' ? 'feet' : 'lean'; saveSettings();
-  const el = $('setControls'); if (el) el.value = settings.controlMode;
-  if (!isLean()) { rigYaw = 0; rig.rotation.set(0, 0, 0); }
-  calibrated = false; sawHands = 0;
-  if (inXR) resetRun();
+const Y_AXIS = new THREE.Vector3(0, 1, 0);
+// The one hint, shown at every spawn. Every button is checked against riding: trigger and grip
+// already mean something on the board (recalibrate, slow motion), so the run controls live on A/X
+// as HOLDS -- a tap does nothing -- and the menu on B/Y. The thumbsticks only act in the menu.
+const CONTROLS_HINT = 'Hold A: respawn · Hold X: back to the top · B/Y: menu · Trigger: recalibrate · Grip: slow-mo';
+const HOLD_TIME = 1.0;
+let holdA = 0, holdX = 0, stickArmed = true;
+// The hold progress ring: a small arc that fills in front of you while A or X is held.
+const holdRing = new THREE.Mesh(new THREE.RingGeometry(0.028, 0.038, 40, 1, 0, 0.001),
+  new THREE.MeshBasicMaterial({ color: 0x9ae6ff, transparent: true, opacity: 0.9, depthTest: false, side: THREE.DoubleSide }));
+holdRing.renderOrder = 70; holdRing.position.set(0, -0.06, -0.55); holdRing.visible = false; camera.add(holdRing);
+let holdRingFrac = -1;
+function showHold(frac, color) {
+  holdRing.visible = frac > 0;
+  if (!holdRing.visible) { holdRingFrac = -1; return; }
+  const q = Math.round(frac * 40) / 40;
+  if (q !== holdRingFrac) {
+    holdRingFrac = q;
+    holdRing.geometry.dispose();
+    holdRing.geometry = new THREE.RingGeometry(0.028, 0.038, 40, 1, Math.PI / 2, -Math.max(0.001, q) * Math.PI * 2);
+  }
+  holdRing.material.color.setHex(color);
 }
-$('setControls')?.addEventListener('change', (e) => setControlMode(e.target.value));
-if ($('setControls')) $('setControls').value = settings.controlMode;
+// A/X holds: one second fires the action once; letting go early cancels; a tap does nothing.
+// Timed on the wall clock (`now`, ms), not the frame step, which is capped per frame: a dropped
+// frame must not make a hold take longer.
+// holdA/holdX: 0 = not held, >0 = time the hold started, -1 = fired, waiting for release.
+function stepHolds(now) {
+  const ok = !menu.visible && (phase === 'riding' || phase === 'finished' || phase === 'lift');
+  const a = ok && controls.buttons.a && !controls.buttons.x, x = ok && controls.buttons.x && !controls.buttons.a;
+  if (holdA === -1) { if (!controls.buttons.a) holdA = 0; } else if (a) { if (!holdA) holdA = now; } else holdA = 0;
+  if (holdX === -1) { if (!controls.buttons.x) holdX = 0; } else if (x) { if (!holdX) holdX = now; } else holdX = 0;
+  const ta = holdA > 0 ? (now - holdA) / 1000 : 0, tx = holdX > 0 ? (now - holdX) / 1000 : 0;
+  if (ta >= HOLD_TIME) { holdA = -1; controls.rumble(0.2, 0.8); showHold(0); resetRun(true); return; }
+  if (tx >= HOLD_TIME) { holdX = -1; controls.rumble(0.2, 0.8); showHold(0); backToTop(); return; }
+  if (ta > 0.12) { showHold(ta / HOLD_TIME, 0x9ae6ff); if (hud.msg !== 'Respawn') hud.message('Respawn', 'Keep holding A', 1.2); }
+  else if (tx > 0.12) { showHold(tx / HOLD_TIME, 0xfde68a); if (hud.msg !== 'Back to the top') hud.message('Back to the top', 'Keep holding X', 1.2); }
+  else showHold(0);
+}
+// Menu stick navigation: up/down moves the highlight, left/right changes a value row.
+function stepMenuStick() {
+  const sx = controls.sticks[0].x + controls.sticks[1].x, sy = controls.sticks[0].y + controls.sticks[1].y;
+  const m = Math.max(Math.abs(sx), Math.abs(sy));
+  if (m < 0.3) { stickArmed = true; return; }
+  if (!stickArmed || m < 0.7) return;
+  stickArmed = false;
+  if (Math.abs(sy) >= Math.abs(sx)) menu.moveHover(sy > 0 ? 1 : -1);
+  else { const it = menu.items[menu.hover]; if (it && it.cycle) menuAction(it.id, sx > 0 ? 1 : -1); }
+}
 const preview = { angle: 0, drag: false, lastX: 0, lastY: 0, yaw: 0.6, pitch: 0.42, dist: 70 };
 // Set while shredShots() is posing the camera itself. The loop would otherwise put the preview
 // orbit back between the pose and the render, and every shot would be of the same place.
@@ -754,58 +809,38 @@ function stepVR(dtReal, now) {
   // Slow motion, held on either grip. Slowp leans on this constantly and it is the single
   // thing that makes a hand-driven trick landable, so the clock keeps running in real time:
   // it buys you control, not a better result.
-  const wantSlow = !isLean() && (controls.buttons.grip[0] || controls.buttons.grip[1]) ? settings.slowMoScale : 1;
+  const wantSlow = (controls.buttons.grip[0] || controls.buttons.grip[1]) ? settings.slowMoScale : 1;
   slowMo += (wantSlow - slowMo) * Math.min(1, dtReal * 12);
   const dt = dtReal * slowMo;
 
   // Calibrate once, automatically, as soon as both hands are seen: whatever you are holding
   // becomes "board flat". No button to press before you can ride.
-  if (isLean()) {
-    // Lean mode needs only the head to start: after a moment your standing height is taken, and
-    // whatever the controllers are doing counts as "level". No button to press before you can ride.
-    sawHands += dtReal;
-    if (!calibrated && sawHands > 0.6) {
-      const oldRef = lean.refHeadY;
-      lean.calibrate(controls); controls.calibrate(); calibrated = true;
-      // keep the board on the snow at the real standing height, and face down the hill now that
-      // we know which way the head is really pointing
-      if (rider) rider.pos.y += oldRef - lean.refHeadY;
-      if (rider && phase === 'riding' && rider.speed < 2) faceWorld(lean.heading.x, lean.heading.z, true);
-      placeHud();
-      hud.message('Ready', LEAN_HINT, 6);
-    }
-  } else {
-    if (pose.valid) sawHands += dt; else sawHands = 0;
-    if (!calibrated && sawHands > 0.6) { calibrated = controls.calibrate(); if (calibrated) { placeHud(); hud.message('Ready', 'That pose is "board flat". Shove the board back to set off.', 4); } }
-  }
-  const snap = isLean() ? lean.read(dtReal, controls, rigYaw) : 0;
-  if (snap && !menu.visible && phase !== 'lift') setRigYaw(rigYaw - snap * LEAN.snapAngle, true);
+  if (pose.valid) sawHands += dt; else sawHands = 0;
+  if (!calibrated && sawHands > 0.6) { calibrated = controls.calibrate(); if (calibrated) { placeHud(); hud.message('Ready', CONTROLS_HINT, 6); } }
 
   // buttons
   if (controls.pressed.b || controls.pressed.y) { if (menu.visible) menu.show(false); else openMenu(); }
   for (const p of pointers) p.visible = menu.visible;
   if (menu.visible) {
+    stepMenuStick();
+    let chosen = null;
     for (let i = 0; i < 2; i++) {
       const c = xrControllers[i];
       c.getWorldPosition(tmpV); c.getWorldDirection(tmpV2); tmpV2.negate();
       const hit = menu.point(tmpV, tmpV2, controls.pressed.trigger[i]);
       for (const p of pointers) p.scale.z = menu.beamLength || 3;
-      if (hit) { menuAction(hit); break; }
+      if (hit) { chosen = hit; break; }
     }
-  } else {
-    if (!isLean() && (controls.pressed.trigger[0] || controls.pressed.trigger[1])) { if (controls.calibrate()) { calibrated = true; placeHud(); hud.message('Calibrated', '', 1.2); } }
-    // Lean mode: A jumps, X goes back to the last checkpoint (twice quickly restarts the run).
-    // Classic mode: A or X goes back, as before.
-    if (isLean() && controls.pressed.a && (phase === 'riding' || phase === 'finished')) lean.jump(rider);
-    if (isLean() ? controls.pressed.x : (controls.pressed.a || controls.pressed.x)) {
-      // tap once to go back to the start, twice quickly to reset the clock too
-      if (now - lastGateTap < 500) { resetRun(); lastGateTap = 0; }
-      else { resetRun(true); lastGateTap = now; }
-    }
+    if (!chosen && (controls.pressed.a || controls.pressed.x) && menu.hover >= 0) chosen = menu.items[menu.hover].id;
+    if (chosen) menuAction(chosen);
+  } else if (phase !== 'lift') {
+    // Trigger recalibrates "board flat", as it always has (on the lift it skips to the top instead).
+    if (controls.pressed.trigger[0] || controls.pressed.trigger[1]) { if (controls.calibrate()) { calibrated = true; placeHud(); hud.message('Calibrated', '', 1.2); } }
   }
+  stepHolds(now);
   for (let i = 0; i < 2; i++) {
     const h = controls.hands[i];
-    bootMarks[i].visible = !!h && phase === 'riding' && !isLean();
+    bootMarks[i].visible = !!h && phase === 'riding';
     if (h) {
       bootMarks[i].position.copy(h.pos);
       bootMarks[i].position.y += bootSag;      // travel with the board, or your feet leave it
@@ -846,8 +881,8 @@ function stepVR(dtReal, now) {
       // second, so the same real hand movement produces the same push either way. Scaling it
       // by the time factor as well squared the slowdown and quietly deleted jumping: a drive
       // worth 0.37 m of air at full speed was worth 0.03 m with the grip held.
-      if (isLean()) rider.step(FIXED, lean.apply(FIXED, rider, terrain), null, tuckAmount(), lean.head);
-      else rider.step(FIXED, pose, controls.handVel, tuckAmount(), controls.head.pos);
+      // worldPose/worldVec are a no-op unless a lift snap has turned the rig (see worldPose).
+      rider.step(FIXED, worldPose(pose), worldVec(controls.handVel, _wVel), tuckAmount(), worldVec(controls.head.pos, _wHead));
       acc -= FIXED; steps++;
       handleEvents();
       if (phase === 'riding') { checkCollisions(); if (phase !== 'riding') break; }
@@ -908,16 +943,6 @@ function stepVR(dtReal, now) {
   // 60 ms between your hands and the board you can see. That lag is most of what reads as
   // "floaty" in a headset, and it costs nothing to remove.
   const draw = controls.rawPose.valid ? controls.rawPose : pose;
-  if (isLean() && phase !== 'walking') {
-    // The lean pose is in world orientation; the board hangs off the (possibly snap-turned) rig.
-    const lp = lean.pose;
-    _qYaw.setFromAxisAngle(Y_AXIS, -rigYaw);
-    boardGroup.visible = true;
-    boardGroup.position.copy(lp.center).applyQuaternion(_qYaw);
-    if (phase !== 'lift') boardGroup.position.y += sag;
-    const side = tmpV.crossVectors(lp.up, lp.nose).normalize();
-    boardGroup.quaternion.setFromRotationMatrix(_basis.makeBasis(side, lp.up, lp.nose)).premultiply(_qYaw);
-  } else
   // Out of the bindings your hands are hands, not feet -- there is no board between them to draw.
   if (draw.valid && phase !== 'walking') {
     boardGroup.visible = true;
@@ -983,7 +1008,7 @@ window.shredCam = (o = {}) => { Object.assign(preview, o); if (o.at === null) pr
 // Real preset from pictures alone kept producing confident statements about which mesh or which
 // shadow map was in use that turned out to be wrong in both directions.
 window.shredRefs = () => ({ scene, renderer, scenery, terrain, props, lifts, settings, live, map, nearby, groundAt: heightAt,
-  rig, walker, rider, controls, looseBoard, lean, get rigYaw() { return rigYaw; }, get liftRide() { return liftRide; }, get phase() { return phase; }, set phase(p) { phase = p; }, get walkFrames() { return walkFrames; }, get inXR() { return inXR; } });
+  rig, walker, rider, controls, looseBoard, menu, get slowMo() { return slowMo; }, get checkpoint() { return checkpoint; }, get hudMsg() { return hud.msg; }, get holdRing() { return holdRing.visible; }, get rigYaw() { return rigYaw; }, get liftRide() { return liftRide; }, get phase() { return phase; }, set phase(p) { phase = p; }, get walkFrames() { return walkFrames; }, get inXR() { return inXR; } });
 
 // Walking is the one mode with no way to check it from a desktop: it only runs in XR, and the bug
 // that shipped twice was invisible from outside -- the rig moved and something else moved it back.
@@ -1185,7 +1210,6 @@ canvas.addEventListener('wheel', (e) => { if (!inXR) { preview.dist = THREE.Math
 // there was nothing to gain by getting low. Standing tall with your hands down is about 0.95 m;
 // folded over the board is about 0.55.
 function tuckAmount() {
-  if (isLean()) return lean.calibrated ? lean.tuck(controls) : 0;
   if (!controls.pose.valid) return 0;
   const gap = controls.head.pos.y - controls.pose.center.y;
   return THREE.MathUtils.clamp((1.00 - gap) / 0.35, 0, 1);

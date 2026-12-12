@@ -95,7 +95,7 @@ export function fmtTime(t) {
 // A big, pointable menu. Items: [{id,label,value?}] laid out as rows; controllers point + trigger.
 export class VrMenu {
   constructor() {
-    this.panel = new CanvasPanel(900, 700, 1.1);
+    this.panel = new CanvasPanel(900, 1000, 1.1);
     this.mesh = this.panel.mesh;
     this.mesh.material.depthTest = true;
     this.items = []; this.hover = -1; this.visible = false; this.beamLength = 3;
@@ -109,15 +109,25 @@ export class VrMenu {
     this.dot = new THREE.Mesh(new THREE.SphereGeometry(0.012, 10, 8), new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false }));
     this.dot.renderOrder = 60; this.dot.visible = false;
   }
-  setItems(items, title) { this.items = items; if (title) this.title = title; this.draw(); }
-  show(v) { this.visible = v; this.mesh.visible = v; this.pointer.visible = v; this.dot.visible = v && this.hover >= 0; if (v) this.draw(); }
+  setItems(items, title) {
+    this.items = items; if (title) this.title = title;
+    if (this.hover >= items.length) this.hover = items.length - 1;
+    this.draw();
+  }
+  // Thumbstick navigation: move the highlight up (-1) or down (+1), wrapping.
+  moveHover(d) {
+    const n = this.items.length; if (!n) return;
+    this.hover = this.hover < 0 ? (d > 0 ? 0 : n - 1) : (this.hover + d + n) % n;
+    this.draw();
+  }
+  show(v) { this.visible = v; this.mesh.visible = v; this.pointer.visible = v; this.dot.visible = false; if (v) { this.hover = 0; this.draw(); } }
   layout() {
-    const rows = [], x0 = 60, y0 = 140, w = 780, h = 82, gap = 14;
+    const rows = [], x0 = 60, y0 = 130, w = 780, h = 70, gap = 10;
     this.items.forEach((it, i) => rows.push({ x: x0, y: y0 + i * (h + gap), w, h, it, i }));
     return rows;
   }
   draw() {
-    const { g } = this.panel, W = 900, H = 700;
+    const { g } = this.panel, W = 900, H = 1000;
     this.panel.clear();
     g.fillStyle = 'rgba(10,16,30,0.9)'; roundRect(g, 0, 0, W, H, 36); g.fill();
     g.strokeStyle = 'rgba(255,255,255,0.14)'; g.lineWidth = 3; roundRect(g, 2, 2, W - 4, H - 4, 34); g.stroke();
@@ -128,14 +138,14 @@ export class VrMenu {
       g.fillStyle = hov ? 'rgba(56,189,248,0.9)' : 'rgba(255,255,255,0.08)';
       roundRect(g, r.x, r.y, r.w, r.h, 20); g.fill();
       g.fillStyle = hov ? '#04121f' : '#fff'; g.font = '700 34px Inter, system-ui, sans-serif'; g.textAlign = 'left';
-      g.fillText(r.it.label, r.x + 30, r.y + 53);
+      g.fillText(r.it.label, r.x + 30, r.y + 47);
       if (r.it.value != null) {
         g.textAlign = 'right'; g.fillStyle = hov ? '#04121f' : 'rgba(255,255,255,0.7)'; g.font = '600 30px Inter, system-ui, sans-serif';
-        g.fillText(String(r.it.value), r.x + r.w - 30, r.y + 52);
+        g.fillText(String(r.it.value), r.x + r.w - 30, r.y + 46);
       }
     }
     g.fillStyle = 'rgba(255,255,255,0.45)'; g.font = '500 22px Inter, system-ui, sans-serif'; g.textAlign = 'center';
-    g.fillText('Point and pull the trigger  ·  B / Y closes', W / 2, H - 28);
+    g.fillText('Point + trigger, or stick ▲▼ and A / X  ·  stick ◀▶ changes a value  ·  B / Y closes', W / 2, H - 30);
     this.panel.commit();
   }
   // Ray from a controller (world space). Returns the clicked item id if `click`.
@@ -143,15 +153,16 @@ export class VrMenu {
     if (!this.visible) return null;
     this.raycaster.set(origin, dir);
     const hit = this.raycaster.intersectObject(this.mesh, false)[0];
-    let hover = -1;
+    let hover = this.hover;
     if (hit) {
-      const uv = hit.uv; const px = uv.x * 900, py = (1 - uv.y) * 700;
+      hover = -1;
+      const uv = hit.uv; const px = uv.x * 900, py = (1 - uv.y) * 1000;
       for (const r of this.layout()) if (px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h) hover = r.i;
       this.dot.position.copy(hit.point); this.dot.visible = true;
       this.beamLength = hit.distance;
     } else { this.dot.visible = false; this.beamLength = 3; }
     if (hover !== this.hover) { this.hover = hover; this.draw(); }
-    if (click && hover >= 0) return this.items[hover].id;
+    if (click && hit && hover >= 0) return this.items[hover].id;
     return null;
   }
 }

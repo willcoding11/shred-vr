@@ -48,7 +48,7 @@ export class BoardControls {
     this.buttons = { trigger: [false, false], grip: [false, false], a: false, b: false, x: false, y: false };
     this.prevButtons = { trigger: [false, false], grip: [false, false], a: false, b: false, x: false, y: false };
     this.pressed = { trigger: [false, false], grip: [false, false], a: false, b: false, x: false, y: false };
-    // Analog values and thumbsticks, for the Lean scheme (lean.js). Index 0 is the left hand.
+    // Analog values and thumbsticks (the sticks drive menu navigation). Index 0 is the left hand.
     this.analog = { trigger: [0, 0], grip: [0, 0] };
     this.sticks = [{ x: 0, y: 0 }, { x: 0, y: 0 }];
     this._tmp = new THREE.Vector3(); this._tmp2 = new THREE.Vector3(); this._tmp3 = new THREE.Vector3();

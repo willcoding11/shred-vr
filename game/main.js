@@ -13,19 +13,26 @@ import { deserializeMap, applyRegion, PROP_TYPES, bounds, lowestHeight, heightAt
 import { buildColliders, radiusAt, clears, bonk } from '../shared/collide.js';
 import { Rider, SNOW } from './physics.js';
 import { BoardControls } from './controls.js?v=2';
-import { Hud, VrMenu, Vignette, fmtTime } from './hud.js?v=3';
-import { Editor } from './editor.js?v=3';
-import { listLevels, loadLevel, deleteLevel, newLevel, levelToMap, saveLevel } from './levels.js?v=3';
+import { Hud, VrMenu, Vignette, fmtTime } from './hud.js?v=6';
+import { Editor } from './editor.js?v=6';
+import { listLevels, loadLevel, deleteLevel, newLevel, levelToMap, saveLevel, SIZES, SHAPES, TREES, SLOPE_MIN, SLOPE_MAX } from './levels.js?v=6';
 import { GameAudio } from './audio.js';
 import { Walker } from './walk.js';
 
 const DEFAULTS = {
-  regular: true, vignette: 0.6, realism: 'real', shadows: true, snowfall: true, legRate: 13, relief: 1, quality: 'fast', detail: 1,
+  regular: true, vignette: 0, fadeVignette: false, realism: 'real', shadows: true, snowfall: true, legRate: 13, relief: 1, quality: 'fast', detail: 1,
   flyVignette: false, rollGain: 1.0, smoothing: 0.06, sound: true, pixelRatio: 1, boardLength: 1.5, slowMoScale: 0.35,
 };
-export const VERSION = '2026.12.19-flyvig';
-const settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('shred.settings') || '{}') };
+export const VERSION = '2026.12.19-newlevel';
+// SETTINGS_V 2: every vignette defaults OFF (riding comfort, fly, teleport fade). Settings saved
+// before that are migrated so an old "on" does not keep one on; after that the toggles are yours.
+const SETTINGS_V = 2;
+const savedSettings = JSON.parse(localStorage.getItem('shred.settings') || '{}');
+if ((savedSettings.settingsV || 0) < SETTINGS_V) { savedSettings.vignette = 0; savedSettings.flyVignette = false; savedSettings.fadeVignette = false; }
+const settings = { ...DEFAULTS, ...savedSettings, settingsV: SETTINGS_V };
 const saveSettings = () => localStorage.setItem('shred.settings', JSON.stringify(settings));
+saveSettings();
+const fadeK = () => (settings.fadeVignette ? 0.9 : 0);   // the dark fade that covers snaps and respawns
 const $ = (id) => document.getElementById(id);
 
 // ---------------- renderer / scene ----------------
@@ -55,6 +62,8 @@ const controls = new BoardControls(renderer, rig, {
 });
 // Levels the player makes in the headset (see editor.js / levels.js).
 let editor = null, builtinId = null, menuPage = 'main', levelPage = 0, pendingDelete = null;
+// The New level screen's choices (kept for the session, so a second level starts from the last).
+const newOpts = { size: 'medium', shape: 'gentle', slope: 15, trees: 'none' };
 const xrControllers = [0, 1].map((i) => { const c = renderer.xr.getController(i); rig.add(c); return c; });
 editor = new Editor({
   scene, rig, camera, controls, xrControllers, hud,
@@ -679,6 +688,18 @@ function MENU_ITEMS() {
     items.push({ id: 'back', label: 'Back' });
     return items;
   }
+  if (menuPage === 'newlevel') {
+    const o = newOpts, flat = o.shape === 'flat';
+    const pick = (row, table) => Object.entries(table).map(([k, v]) => ({ id: row + ':' + k, label: v.label || v, accent: o[row === 'ns' ? 'size' : 'trees'] === k }));
+    return [
+      { id: 'ns', label: 'Size', buttons: pick('ns', SIZES) },
+      { id: 'nshape', label: 'Shape: ' + SHAPES[o.shape], buttons: [{ id: 'nshape:-1', label: '◀' }, { id: 'nshape:1', label: '▶' }] },
+      { id: 'nslope', label: flat ? 'Steepness: flat' : `Steepness ${o.slope}°`, buttons: [{ id: 'nslope:-1', label: '−' }, { id: 'nslope:1', label: '+' }] },
+      { id: 'ntrees', label: 'Trees', buttons: pick('ntrees', TREES) },
+      { id: 'create', label: '✔  Create', accent: true },
+      { id: 'back', label: 'Back' },
+    ];
+  }
   if (menuPage === 'confirm') {
     return [{ id: 'delyes', label: `Delete "${pendingDelete?.name || ''}"`, danger: true }, { id: 'back', label: 'Cancel' }];
   }
@@ -688,6 +709,7 @@ function MENU_ITEMS() {
       { id: 'realism', label: 'Realism', value: settings.realism === 'easy' ? 'Easy' : 'Real', cycle: true },
       { id: 'vignette', label: 'Comfort vignette', value: vigName(), cycle: true },
       { id: 'flyvig', label: 'Fly vignette', value: settings.flyVignette ? 'On' : 'Off', cycle: true },
+      { id: 'fadevig', label: 'Teleport fade', value: settings.fadeVignette ? 'On' : 'Off', cycle: true },
       { id: 'map', label: 'Mountain', value: '◀ ' + (mapsList.find((m) => m.id === builtinId)?.name || builtinId || '') + ' ▶', cycle: true },
       { id: 'recal', label: 'Recalibrate (hold board flat)' },
       { id: 'hud', label: 'Recentre the display' },
@@ -720,7 +742,7 @@ function MENU_ITEMS() {
     { id: 'settings', label: 'Settings' },
   ];
 }
-const MENU_TITLE = () => ({ levels: 'My Levels', confirm: 'Delete level?', settings: 'Settings' }[menuPage] || (phase === 'edit' ? 'Editor' : map?.name || 'Shred VR'));
+const MENU_TITLE = () => ({ newlevel: 'New level', levels: 'My Levels', confirm: 'Delete level?', settings: 'Settings' }[menuPage] || (phase === 'edit' ? 'Editor' : map?.name || 'Shred VR'));
 function faceViewer(mesh) {
   rig.updateMatrixWorld(true);
   mesh.lookAt(rig.localToWorld(controls.head.pos.clone()));
@@ -826,9 +848,18 @@ function menuAction(id, step = 0) {
     case 'restart': menu.show(false); resetRun(); break;
     case 'levels': levelPage = 0; goPage('levels'); break;
     case 'settings': goPage('settings'); break;
-    case 'back': goPage(menuPage === 'confirm' ? 'levels' : 'main'); break;
+    case 'back': goPage(menuPage === 'confirm' || menuPage === 'newlevel' ? 'levels' : 'main'); break;
     case 'more': levelPage++; if (levelPage * LEVELS_PER_PAGE >= listLevels().length) levelPage = 0; refresh(); break;
-    case 'new': { const m = newLevel(); openLevel(m.id, false); break; }
+    case 'new': goPage('newlevel'); break;
+    case 'ns': case 'nshape': case 'nslope': case 'ntrees': {
+      if (verb === 'ns' && arg) newOpts.size = arg;
+      if (verb === 'ntrees' && arg) newOpts.trees = arg;
+      if (verb === 'nshape') { const k = Object.keys(SHAPES), i = k.indexOf(newOpts.shape); newOpts.shape = k[(i + (Number(arg) || step || 1) + k.length) % k.length]; }
+      if (verb === 'nslope') newOpts.slope = Math.max(SLOPE_MIN, Math.min(SLOPE_MAX, newOpts.slope + 2.5 * (Number(arg) || step || 1)));
+      const keep = menu.sub; refresh(); menu.sub = keep; menu.draw();
+      break;
+    }
+    case 'create': { const m = newLevel({ ...newOpts }); openLevel(m.id, false); break; }
     case 'lv': case 'edit': openLevel(arg, false); break;
     case 'play': if (arg) openLevel(arg, true); else playFromEditor(); break;
     case 'del': pendingDelete = listLevels().find((l) => l.id === arg) || null; if (pendingDelete) goPage('confirm'); break;
@@ -846,6 +877,7 @@ function menuAction(id, step = 0) {
     case 'hud': menu.show(false); placeHud(); break;
     case 'stance': settings.regular = !settings.regular; saveSettings(); controls.settings.regular = settings.regular; $('setStance').value = settings.regular ? 'regular' : 'goofy'; refresh(); break;
     case 'realism': settings.realism = settings.realism === 'easy' ? 'real' : 'easy'; saveSettings(); applyRealism(); $('setRealism').value = settings.realism; refresh(); break;
+    case 'fadevig': settings.fadeVignette = !settings.fadeVignette; saveSettings(); refresh(); break;
     case 'flyvig': settings.flyVignette = !settings.flyVignette; saveSettings(); refresh(); break;
     case 'vignette': {
       const lv = [0, 0.35, 0.8], k = settings.vignette === 0 ? 0 : settings.vignette < 0.5 ? 1 : 2;
@@ -1006,7 +1038,7 @@ function stepVR(dtReal, now) {
     boardGroup.visible = false;
     editor.step(dtReal, menu.visible);
     // A vignette while flying only if the "Fly vignette" setting is on (off by default).
-    vignette.update(dtReal, Math.min(1, flash * 0.9 + (settings.flyVignette ? editor.flyAmount * (0.25 + settings.vignette * 0.35) : 0)));
+    vignette.update(dtReal, Math.min(1, flash * fadeK() + (settings.flyVignette ? editor.flyAmount * (0.25 + settings.vignette * 0.35) : 0)));
     audio.update(dtReal, { speed: 0, carving: 0, skidding: 0, grounded: true, tuck: 0, onRail: 0, gust: scenery.wind.gust });
     hud.update(hudState(), now);
     return;
@@ -1117,7 +1149,7 @@ function stepVR(dtReal, now) {
 
   // Nothing rotates the world any more, so the only thing left to soften is the load in a
   // hard carve. That is real acceleration you can feel, not induced vection.
-  vignette.update(dt, Math.min(1, settings.vignette * THREE.MathUtils.clamp(Math.abs(rider.lateralG) / 2.6, 0, 1) + flash * 0.9));
+  vignette.update(dt, Math.min(1, settings.vignette * THREE.MathUtils.clamp(Math.abs(rider.lateralG) / 2.6, 0, 1) + flash * fadeK()));
 
   // Are we on a box? The terrain already knows, because a rail IS its surface there.
   // The terrain already knows what you are standing on, so ask it rather than working it out here.
@@ -1171,7 +1203,7 @@ window.shredCam = (o = {}) => { Object.assign(preview, o); if (o.at === null) pr
 // Real preset from pictures alone kept producing confident statements about which mesh or which
 // shadow map was in use that turned out to be wrong in both directions.
 window.shredRefs = () => ({ scene, renderer, scenery, terrain, props, lifts, settings, live, map, nearby, groundAt: heightAt,
-  rig, walker, rider, controls, looseBoard, menu, get slowMo() { return slowMo; }, get checkpoint() { return checkpoint; }, get hudMsg() { return hud.msg; }, get holdRing() { return holdRing.visible; }, get rigYaw() { return rigYaw; }, get liftRide() { return liftRide; }, get phase() { return phase; }, set phase(p) { phase = p; }, get walkFrames() { return walkFrames; }, get inXR() { return inXR; }, editor, vignette, menuAction, levels: { listLevels, loadLevel, deleteLevel }, version: VERSION, get menuPage() { return menuPage; } });
+  rig, walker, rider, controls, looseBoard, menu, get slowMo() { return slowMo; }, get checkpoint() { return checkpoint; }, get hudMsg() { return hud.msg; }, get holdRing() { return holdRing.visible; }, get rigYaw() { return rigYaw; }, get liftRide() { return liftRide; }, get phase() { return phase; }, set phase(p) { phase = p; }, get walkFrames() { return walkFrames; }, get inXR() { return inXR; }, editor, vignette, menuAction, levels: { listLevels, loadLevel, deleteLevel }, version: VERSION, get menuPage() { return menuPage; }, newOpts });
 
 // Walking is the one mode with no way to check it from a desktop: it only runs in XR, and the bug
 // that shipped twice was invisible from outside -- the rig moved and something else moved it back.

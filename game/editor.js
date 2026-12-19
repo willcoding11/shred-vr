@@ -10,9 +10,9 @@
 // The level is edited in place: the terrain, props and lifts on screen are the real game
 // renderers drawing the real map, so "Play" only has to put you on the board.
 import * as THREE from 'three';
-import { CanvasPanel } from './hud.js?v=3';
+import { CanvasPanel } from './hud.js?v=6';
 import { applyBrush, bounds, PROP_TYPES } from '../shared/mapformat.js';
-import { composeKick, composeRegion, kickerRect, fallYaw, heightAt, KICKER } from './levels.js?v=3';
+import { composeKick, composeRegion, kickerRect, fallYaw, heightAt, KICKER, retilt } from './levels.js?v=6';
 
 const TOOLS = {
   raise:   { label: 'Raise',   color: '#38bdf8', brush: true },
@@ -32,10 +32,12 @@ const GRID = [
   ['raise', 'lower', 'smooth', 'flatten'],
   ['trees', 'kicker', 'rail', 'rock'],
   ['lift', 'start', 'finish', 'erase'],
-  ['size-', 'size+', 'treemode', 'density'],
-  ['undo', 'view', 'play', 'play'],
+  ['size-', 'size+', 'opt-', 'opt+'],          // opt = tree density (Trees tool) or tilt
+  ['undo', 'view', 'treemode', 'treemode'],
+  ['play', 'play', 'play', 'play'],
 ];
-const PW = 512, PH = 640;
+const PW = 512, PH = 740;
+const DENSITY_MAX = 5, TILT_STEP = 2;
 const Y_UP = new THREE.Vector3(0, 1, 0);
 const TREE_TYPES = ['pine', 'pine', 'fir'];
 const isTree = (t) => t === 'pine' || t === 'fir' || t === 'birch';
@@ -71,8 +73,9 @@ export class Editor {
     this.ctx = ctx;
     this.map = null;
     this.tool = 'raise';
-    this.radius = 10;            // brush radius, metres in the world
-    this.density = 3;            // trees per dab
+    this.terrainR = 10;          // terrain brush radius, metres in the world
+    this.treeR = 12;             // the tree brush keeps its own size
+    this.density = 3;            // trees per dab, 1..DENSITY_MAX
     this.treeErase = false;
     this.undoStack = [];
     this.active = false;
@@ -122,6 +125,9 @@ export class Editor {
   }
 
   get S() { return this.ctx.rig.scale.x; }
+  // The brush size of whichever brush is in hand: trees and terrain are remembered separately.
+  get radius() { return this.tool === 'trees' ? this.treeR : this.terrainR; }
+  set radius(v) { if (this.tool === 'trees') this.treeR = v; else this.terrainR = v; }
 
   // three.js culls against a wrong frustum once the XR camera's parent is scaled (the tabletop),
   // and everything with culling on vanishes. A level is small, so while editing nothing is culled;
@@ -241,6 +247,14 @@ export class Editor {
 
     // ---- the ray ----
     rc.getWorldPosition(this._o); rc.getWorldDirection(this._d).negate().normalize();
+    // brush size / density on the right stick (works while pointing at the palette too)
+    const sy = controls.sticks[1].y, sx = controls.sticks[1].x;
+    if (Math.abs(sy) > 0.25) { this.radius = THREE.MathUtils.clamp(this.radius * Math.exp(-sy * dt * 1.6), 2, 60); this.drawPalette(); }
+    if (this.tool === 'trees' && Math.abs(sx) > 0.7) {
+      if (this.stickT <= 0) { this.density = THREE.MathUtils.clamp(this.density + Math.sign(sx), 1, DENSITY_MAX); this.stickT = 0.3; this.drawPalette(); }
+    }
+    this.stickT -= dt; if (Math.abs(sx) < 0.3) this.stickT = 0;
+
     let palHit = null;
     if (this.palette.mesh.visible) {
       this._ray.set(this._o, this._d);
@@ -266,14 +280,6 @@ export class Editor {
 
     // undo on X (a tap)
     if (controls.pressed.x) this.undo();
-
-    // brush size / density on the right stick
-    const sy = controls.sticks[1].y, sx = controls.sticks[1].x;
-    if (Math.abs(sy) > 0.25) { this.radius = THREE.MathUtils.clamp(this.radius * Math.exp(-sy * dt * 1.6), 2, 60); this.drawPalette(); }
-    if (this.tool === 'trees' && Math.abs(sx) > 0.7) {
-      if (this.stickT <= 0) { this.density = THREE.MathUtils.clamp(this.density + Math.sign(sx), 1, 8); this.stickT = 0.3; this.drawPalette(); }
-    }
-    this.stickT -= dt; if (Math.abs(sx) < 0.3) this.stickT = 0;
 
     // hover: what is under the ray
     this.hover = hit ? this.pick(hit, this.tool === 'erase' || (this.tool === 'trees' && this.treeErase)) : null;
@@ -404,7 +410,12 @@ export class Editor {
       case 'size-': this.radius = Math.max(2, this.radius / 1.35); break;
       case 'size+': this.radius = Math.min(60, this.radius * 1.35); break;
       case 'treemode': this.tool = 'trees'; this.treeErase = !this.treeErase; break;
-      case 'density': this.tool = 'trees'; this.density = this.density % 8 + 1; break;
+      case 'opt-': case 'opt+': {
+        const d = id === 'opt+' ? 1 : -1;
+        if (this.tool === 'trees') this.density = THREE.MathUtils.clamp(this.density + d, 1, DENSITY_MAX);
+        else this.tilt(d * TILT_STEP);
+        break;
+      }
       case 'undo': this.undo(); break;
       case 'view': if (this.isTable) this.lifeView(); else this.tableView(); break;
       case 'play': this.ctx.play(); return;
@@ -412,7 +423,7 @@ export class Editor {
     this.drawPalette();
   }
   drawPalette() {
-    const key = [this.tool, this.radius.toFixed(1), this.density, this.treeErase, this.palHover, this.undoStack.length, this.isTable, this.liftBase ? 1 : 0, this.map?.name].join('|');
+    const key = [this.tool, this.radius.toFixed(1), this.map?.base?.slopeDeg, this.density, this.treeErase, this.palHover, this.undoStack.length, this.isTable, this.liftBase ? 1 : 0, this.map?.name].join('|');
     if (key === this._drawn) return;
     this._drawn = key;
     const { g } = this.palette;
@@ -425,15 +436,16 @@ export class Editor {
     g.fillText(T.label, 20, 44);
     g.fillStyle = 'rgba(255,255,255,0.75)'; g.font = '600 22px Inter, system-ui, sans-serif';
     let sub = '';
-    if (T.brush) sub = `size ${Math.round(this.radius)} m`;
-    if (this.tool === 'trees') sub += this.treeErase ? ' · erasing' : ` · density ${this.density}`;
+    if (T.brush) sub = `Size ${Math.round(this.radius)} m`;
+    if (this.tool === 'trees') sub += this.treeErase ? ' · erasing' : ` · Density ${this.density}/${DENSITY_MAX}`;
     if (this.tool === 'lift') sub = this.liftBase ? 'now click the top' : 'click the bottom';
     if (this.tool === 'erase') sub = 'click an object';
     if (['kicker', 'rail', 'rock', 'start', 'finish'].includes(this.tool)) sub = 'click to place';
     g.fillText(sub, 20, 76);
     g.textAlign = 'right'; g.fillStyle = 'rgba(255,255,255,0.45)'; g.font = '600 18px Inter, system-ui, sans-serif';
     g.fillText((this.map?.name || '').slice(0, 18), PW - 20, 40);
-    g.fillText('L stick: fly (L trigger: fast) · X: undo', PW - 20, 72);
+    g.font = '600 15px Inter, system-ui, sans-serif';
+    g.fillText('L stick: fly · X: undo', PW - 20, 72);
     for (const b of this.layout()) {
       const sel = b.id === this.tool || (b.id === 'treemode' && this.tool === 'trees' && this.treeErase);
       const hov = b.id === this.palHover;
@@ -449,15 +461,17 @@ export class Editor {
         g.fillStyle = ink; g.font = '700 20px Inter, system-ui, sans-serif'; g.fillText(TOOLS[b.id].label, cx, b.y + 86);
       } else {
         // a big word and a small caption under it
-        const [big, cap] = { 'size-': ['−', 'size'], 'size+': ['+', 'size'], treemode: [this.treeErase ? 'Erase' : 'Paint', 'trees'],
-          density: [String(this.density), 'density'], undo: ['↶', 'undo'], view: [this.isTable ? 'Life' : 'Table', 'view'], play: ['▶  PLAY', ''] }[b.id];
+        const trees = this.tool === 'trees', slope = Math.round(this.map?.base?.slopeDeg ?? 0);
+        const sz = `${trees ? 'tree size' : 'size'} ${Math.round(this.radius)} m`;
+        const opt = trees ? `density ${this.density}/${DENSITY_MAX}` : `tilt ${slope}°`;
+        const [big, cap] = { 'size-': ['−', sz], 'size+': ['+', sz], 'opt-': ['−', opt], 'opt+': ['+', opt], treemode: [this.treeErase ? 'Erasing trees' : 'Painting trees', 'tap to switch'], undo: ['↶', 'undo'], view: [this.isTable ? 'Life' : 'Table', 'view'], play: ['▶  PLAY', ''] }[b.id];
         g.fillStyle = ink;
         if (b.id === 'undo' && !this.undoStack.length) g.fillStyle = 'rgba(255,255,255,0.35)';
         if (play) { g.font = '800 40px Inter, system-ui, sans-serif'; g.fillText(big, cx, b.y + 63); }
         else {
           g.font = big.length > 2 ? '800 28px Inter, system-ui, sans-serif' : '800 46px Inter, system-ui, sans-serif';
           g.fillText(big, cx, b.y + 54);
-          g.font = '600 18px Inter, system-ui, sans-serif'; g.fillStyle = sel ? '#04121f' : 'rgba(255,255,255,0.6)';
+          g.font = '600 16px Inter, system-ui, sans-serif'; g.fillStyle = sel ? '#04121f' : 'rgba(255,255,255,0.6)';
           g.fillText(cap, cx, b.y + 86);
         }
       }
@@ -644,10 +658,23 @@ export class Editor {
     this.drawPalette();
   }
 
+  // Re-tilt the whole level, keeping every sculpted bump (Tilt − / + on the palette).
+  tilt(deg) {
+    const m = this.map, to = THREE.MathUtils.clamp((m.base.slopeDeg || 0) + deg, 0, 40);
+    if (to === m.base.slopeDeg) return;
+    this.pushUndo(true);
+    retilt(m, to);
+    composeRegion(m);
+    this.ctx.terrain().updateRegion({ x0: 0, z0: 0, x1: m.size.w - 1, z1: m.size.h - 1 });
+    this.dirty.props = 'rails'; this.dirty.lifts = true; this.dirty.markers = true; this.dirty.save = true;
+    this.ctx.settleSoon();
+  }
+
   // ---------------- undo ----------------
   snapshot(withTerrain) {
     const m = this.map;
     return {
+      slope: m.base.slopeDeg,
       objs: JSON.stringify({ props: m.props, kickers: m.kickers, lifts: m.lifts, start: m.start, finish: m.finish }),
       sculpt: withTerrain ? new Float32Array(m._sculpt) : null,
     };
@@ -663,7 +690,7 @@ export class Editor {
     const kickBefore = JSON.stringify(m.kickers);
     m.props = o.props; m.kickers = o.kickers; m.lifts = o.lifts; m.start = o.start; m.finish = o.finish;
     if (s.sculpt || JSON.stringify(m.kickers) !== kickBefore) {
-      if (s.sculpt) m._sculpt.set(s.sculpt);
+      if (s.sculpt) { m._sculpt.set(s.sculpt); m.base.slopeDeg = s.slope; if (m.setup) m.setup.slope = s.slope; }
       composeKick(m); composeRegion(m);
       this.ctx.terrain().updateRegion({ x0: 0, z0: 0, x1: m.size.w - 1, z1: m.size.h - 1 });
     }

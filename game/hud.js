@@ -141,7 +141,7 @@ export class VrMenu {
   show(v) { this.visible = v; this.mesh.visible = v; this.pointer.visible = v; this.dot.visible = false; if (v) { this.hover = 0; this.sub = 0; this.draw(); } }
   layout() {
     const rows = [], x0 = 50, y0 = 140, w = 800, n = this.items.length;
-    const h = n > 7 ? 82 : 100, gap = n > 7 ? 10 : 14;
+    const h = n > 7 ? 72 : 100, gap = n > 7 ? 8 : 14;
     this.items.forEach((it, i) => {
       const r = { x: x0, y: y0 + i * (h + gap), w, h, it, i, btns: [] };
       if (it.buttons) {

@@ -21,9 +21,9 @@ import { Walker } from './walk.js';
 
 const DEFAULTS = {
   regular: true, vignette: 0.6, realism: 'real', shadows: true, snowfall: true, legRate: 13, relief: 1, quality: 'fast', detail: 1,
-  rollGain: 1.0, smoothing: 0.06, sound: true, pixelRatio: 1, boardLength: 1.5, slowMoScale: 0.35,
+  flyVignette: false, rollGain: 1.0, smoothing: 0.06, sound: true, pixelRatio: 1, boardLength: 1.5, slowMoScale: 0.35,
 };
-export const VERSION = '2026.12.19-fly';
+export const VERSION = '2026.12.19-flyvig';
 const settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('shred.settings') || '{}') };
 const saveSettings = () => localStorage.setItem('shred.settings', JSON.stringify(settings));
 const $ = (id) => document.getElementById(id);
@@ -687,6 +687,7 @@ function MENU_ITEMS() {
       { id: 'stance', label: 'Stance', value: settings.regular ? 'Regular' : 'Goofy', cycle: true },
       { id: 'realism', label: 'Realism', value: settings.realism === 'easy' ? 'Easy' : 'Real', cycle: true },
       { id: 'vignette', label: 'Comfort vignette', value: vigName(), cycle: true },
+      { id: 'flyvig', label: 'Fly vignette', value: settings.flyVignette ? 'On' : 'Off', cycle: true },
       { id: 'map', label: 'Mountain', value: '◀ ' + (mapsList.find((m) => m.id === builtinId)?.name || builtinId || '') + ' ▶', cycle: true },
       { id: 'recal', label: 'Recalibrate (hold board flat)' },
       { id: 'hud', label: 'Recentre the display' },
@@ -845,6 +846,7 @@ function menuAction(id, step = 0) {
     case 'hud': menu.show(false); placeHud(); break;
     case 'stance': settings.regular = !settings.regular; saveSettings(); controls.settings.regular = settings.regular; $('setStance').value = settings.regular ? 'regular' : 'goofy'; refresh(); break;
     case 'realism': settings.realism = settings.realism === 'easy' ? 'real' : 'easy'; saveSettings(); applyRealism(); $('setRealism').value = settings.realism; refresh(); break;
+    case 'flyvig': settings.flyVignette = !settings.flyVignette; saveSettings(); refresh(); break;
     case 'vignette': {
       const lv = [0, 0.35, 0.8], k = settings.vignette === 0 ? 0 : settings.vignette < 0.5 ? 1 : 2;
       settings.vignette = lv[(k + (step || 1) + 3) % 3]; saveSettings(); $('setVignette').value = settings.vignette; refresh(); break;
@@ -1003,8 +1005,8 @@ function stepVR(dtReal, now) {
   if (phase === 'edit') {
     boardGroup.visible = false;
     editor.step(dtReal, menu.visible);
-    // a subtle vignette while flying, for comfort (scaled by the comfort setting, never zero)
-    vignette.update(dtReal, Math.min(1, flash * 0.9 + editor.flyAmount * (0.25 + settings.vignette * 0.35)));
+    // A vignette while flying only if the "Fly vignette" setting is on (off by default).
+    vignette.update(dtReal, Math.min(1, flash * 0.9 + (settings.flyVignette ? editor.flyAmount * (0.25 + settings.vignette * 0.35) : 0)));
     audio.update(dtReal, { speed: 0, carving: 0, skidding: 0, grounded: true, tuck: 0, onRail: 0, gust: scenery.wind.gust });
     hud.update(hudState(), now);
     return;
@@ -1169,7 +1171,7 @@ window.shredCam = (o = {}) => { Object.assign(preview, o); if (o.at === null) pr
 // Real preset from pictures alone kept producing confident statements about which mesh or which
 // shadow map was in use that turned out to be wrong in both directions.
 window.shredRefs = () => ({ scene, renderer, scenery, terrain, props, lifts, settings, live, map, nearby, groundAt: heightAt,
-  rig, walker, rider, controls, looseBoard, menu, get slowMo() { return slowMo; }, get checkpoint() { return checkpoint; }, get hudMsg() { return hud.msg; }, get holdRing() { return holdRing.visible; }, get rigYaw() { return rigYaw; }, get liftRide() { return liftRide; }, get phase() { return phase; }, set phase(p) { phase = p; }, get walkFrames() { return walkFrames; }, get inXR() { return inXR; }, editor, menuAction, levels: { listLevels, loadLevel, deleteLevel }, version: VERSION, get menuPage() { return menuPage; } });
+  rig, walker, rider, controls, looseBoard, menu, get slowMo() { return slowMo; }, get checkpoint() { return checkpoint; }, get hudMsg() { return hud.msg; }, get holdRing() { return holdRing.visible; }, get rigYaw() { return rigYaw; }, get liftRide() { return liftRide; }, get phase() { return phase; }, set phase(p) { phase = p; }, get walkFrames() { return walkFrames; }, get inXR() { return inXR; }, editor, vignette, menuAction, levels: { listLevels, loadLevel, deleteLevel }, version: VERSION, get menuPage() { return menuPage; } });
 
 // Walking is the one mode with no way to check it from a desktop: it only runs in XR, and the bug
 // that shipped twice was invisible from outside -- the rig moved and something else moved it back.

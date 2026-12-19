@@ -13,7 +13,9 @@ import { deserializeMap, applyRegion, PROP_TYPES, bounds, lowestHeight, heightAt
 import { buildColliders, radiusAt, clears, bonk } from '../shared/collide.js';
 import { Rider, SNOW } from './physics.js';
 import { BoardControls } from './controls.js?v=2';
-import { Hud, VrMenu, Vignette, fmtTime } from './hud.js?v=2';
+import { Hud, VrMenu, Vignette, fmtTime } from './hud.js?v=3';
+import { Editor } from './editor.js?v=3';
+import { listLevels, loadLevel, deleteLevel, newLevel, levelToMap, saveLevel } from './levels.js?v=3';
 import { GameAudio } from './audio.js';
 import { Walker } from './walk.js';
 
@@ -21,6 +23,7 @@ const DEFAULTS = {
   regular: true, vignette: 0.6, realism: 'real', shadows: true, snowfall: true, legRate: 13, relief: 1, quality: 'fast', detail: 1,
   rollGain: 1.0, smoothing: 0.06, sound: true, pixelRatio: 1, boardLength: 1.5, slowMoScale: 0.35,
 };
+export const VERSION = '2026.12.18-editor';
 const settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('shred.settings') || '{}') };
 const saveSettings = () => localStorage.setItem('shred.settings', JSON.stringify(settings));
 const $ = (id) => document.getElementById(id);
@@ -50,7 +53,20 @@ scene.add(menu.dot);
 const controls = new BoardControls(renderer, rig, {
   regular: settings.regular, rollGain: settings.rollGain, smoothing: settings.smoothing,
 });
+// Levels the player makes in the headset (see editor.js / levels.js).
+let editor = null, builtinId = null, menuPage = 'main', levelPage = 0, pendingDelete = null;
 const xrControllers = [0, 1].map((i) => { const c = renderer.xr.getController(i); rig.add(c); return c; });
+editor = new Editor({
+  scene, rig, camera, controls, xrControllers, hud,
+  terrain: () => terrain,
+  play: () => playFromEditor(),
+  save: () => { if (map && map.custom) saveLevel(map); },
+  settleSoon: () => { settleT = 0.6; },
+  propsChanged: (rails) => { if (rails) terrain.setRails(); props.sync(); rebuildSpatial(); },
+  liftsChanged: () => rebuildLifts(),
+  markersChanged: () => rebuildMarkers(),
+  menuDotScale: (s) => menu.dot.scale.setScalar(s),
+});
 
 // ---------------- the board, drawn exactly where your feet put it ----------------
 const boardGroup = new THREE.Group(); rig.add(boardGroup);
@@ -166,11 +182,13 @@ function applyMap(m, keepPosition = false) {
   $('mapName').textContent = map.name;
   $('mapDiff').textContent = map.difficulty; $('mapDiff').className = 'pill diff ' + map.difficulty;
   document.title = `${map.name} · Shred VR`;
-  try { history.replaceState(null, '', `#map=${map.id}`); } catch {}
+  if (!map.custom) { builtinId = map.id; try { history.replaceState(null, '', `#map=${map.id}`); } catch {} }
   best = Number(localStorage.getItem('shred.best.' + map.id)) || null;
   fillMapSelect();
   if (!inXR) framePreview();
   applyDetail();
+  if (phase === 'edit') setEditDetail(true);
+  if ($('status').textContent === 'Connecting…') setStatus('');
 }
 
 // Rebuild the lift hardware in place. The rider may be sitting on a chair that is about to stop
@@ -197,6 +215,7 @@ function settleTerrain() {
   scenery.ground = (x, z) => terrain.heightAt(x, z);
   scenery.setGround(map);
   if (map.lifts && map.lifts.length) rebuildLifts();
+  if (map.custom) { props.sync(); rebuildMarkers(); }
   rebuildSpatial();
 }
 
@@ -608,6 +627,7 @@ async function enterVR() {
       optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking', 'layers'],
     });
     session.addEventListener('end', () => {
+      leaveEditor(); rig.scale.setScalar(1);
       inXR = false; phase = 'idle'; liftRide = null; rigYaw = 0; rig.rotation.set(0, 0, 0); holdA = holdX = 0; holdRing.visible = false;
       $('vrBtn').textContent = 'Enter VR'; document.body.classList.remove('xr');
       hud.mesh.visible = false; menu.show(false);
@@ -645,18 +665,61 @@ function markNoVr() {
 // Open with B or Y. Point a controller and pull its trigger, OR move the highlight with either
 // thumbstick (up/down) and press A or X to choose. Stick left/right changes a value row.
 const vigName = () => (settings.vignette === 0 ? 'Off' : settings.vignette < 0.5 ? 'Low' : 'High');
-const MENU_ITEMS = () => [
-  { id: 'close', label: 'Resume riding' },
-  { id: 'respawn', label: 'Respawn', value: checkpoint ? 'last lift top' : 'start, clock kept' },
-  { id: 'top', label: 'Back to the top', value: lifts && lifts.lines.length ? 'nearest lift' : 'start' },
-  { id: 'restart', label: 'Restart run', value: 'clock reset' },
-  { id: 'map', label: 'Map', value: map ? '◀ ' + map.name + ' ▶' : '', cycle: true },
-  { id: 'recal', label: 'Recalibrate: hold the board flat' },
-  { id: 'hud', label: 'Recentre the display' },
-  { id: 'stance', label: 'Stance', value: settings.regular ? 'Regular' : 'Goofy', cycle: true },
-  { id: 'realism', label: 'Realism', value: settings.realism === 'easy' ? 'Easy' : 'Real', cycle: true },
-  { id: 'vignette', label: 'Comfort vignette', value: vigName(), cycle: true },
-];
+const LEVELS_PER_PAGE = 5;
+// Few, big rows. Respawn is on the A hold, so it is not repeated here.
+function MENU_ITEMS() {
+  if (menuPage === 'levels') {
+    const all = listLevels(), pages = Math.max(1, Math.ceil(all.length / LEVELS_PER_PAGE));
+    levelPage = Math.min(levelPage, pages - 1);
+    const items = [{ id: 'new', label: '+  New level', accent: true }];
+    for (const l of all.slice(levelPage * LEVELS_PER_PAGE, (levelPage + 1) * LEVELS_PER_PAGE)) {
+      items.push({ id: 'lv:' + l.id, label: l.name, buttons: [{ id: 'edit:' + l.id, label: 'Edit' }, { id: 'play:' + l.id, label: 'Play', accent: true }, { id: 'del:' + l.id, label: 'Delete', danger: true }] });
+    }
+    if (pages > 1) items.push({ id: 'more', label: `More levels  (${levelPage + 1}/${pages})` });
+    items.push({ id: 'back', label: 'Back' });
+    return items;
+  }
+  if (menuPage === 'confirm') {
+    return [{ id: 'delyes', label: `Delete "${pendingDelete?.name || ''}"`, danger: true }, { id: 'back', label: 'Cancel' }];
+  }
+  if (menuPage === 'settings') {
+    return [
+      { id: 'stance', label: 'Stance', value: settings.regular ? 'Regular' : 'Goofy', cycle: true },
+      { id: 'realism', label: 'Realism', value: settings.realism === 'easy' ? 'Easy' : 'Real', cycle: true },
+      { id: 'vignette', label: 'Comfort vignette', value: vigName(), cycle: true },
+      { id: 'map', label: 'Mountain', value: '◀ ' + (mapsList.find((m) => m.id === builtinId)?.name || builtinId || '') + ' ▶', cycle: true },
+      { id: 'recal', label: 'Recalibrate (hold board flat)' },
+      { id: 'hud', label: 'Recentre the display' },
+      { id: 'back', label: 'Back' },
+    ];
+  }
+  if (phase === 'edit') {
+    return [
+      { id: 'close', label: 'Resume editing' },
+      { id: 'play', label: '▶  Play this level', accent: true },
+      { id: 'levels', label: 'My Levels' },
+      { id: 'ride', label: 'Ride the mountain' },
+      { id: 'settings', label: 'Settings' },
+    ];
+  }
+  if (map && map.custom) {
+    return [
+      { id: 'close', label: 'Resume' },
+      { id: 'backedit', label: 'Back to editor', accent: true },
+      { id: 'restart', label: 'Restart run' },
+      { id: 'levels', label: 'My Levels' },
+      { id: 'ride', label: 'Ride the mountain' },
+    ];
+  }
+  return [
+    { id: 'close', label: 'Resume' },
+    { id: 'top', label: 'Back to the top' },
+    { id: 'restart', label: 'Restart run' },
+    { id: 'levels', label: 'My Levels  ·  Editor', accent: true },
+    { id: 'settings', label: 'Settings' },
+  ];
+}
+const MENU_TITLE = () => ({ levels: 'My Levels', confirm: 'Delete level?', settings: 'Settings' }[menuPage] || (phase === 'edit' ? 'Editor' : map?.name || 'Shred VR'));
 function faceViewer(mesh) {
   rig.updateMatrixWorld(true);
   mesh.lookAt(rig.localToWorld(controls.head.pos.clone()));
@@ -669,28 +732,114 @@ function placeHud() {
   faceViewer(hud.mesh);
 }
 function openMenu() {
-  menu.setItems(MENU_ITEMS(), 'Shred VR');
+  menuPage = 'main';
+  menu.setItems(MENU_ITEMS(), MENU_TITLE(), '');
   const fwd = controls.head.fwd.clone(); if (fwd.lengthSq() < 0.01) fwd.set(0, 0, -1);
-  const pos = controls.head.pos.clone().addScaledVector(fwd, 1.5); pos.y = controls.head.pos.y - 0.1;
+  const pos = controls.head.pos.clone().addScaledVector(fwd, 1.4); pos.y = controls.head.pos.y - 0.1;
   rig.add(menu.mesh);
   menu.mesh.position.copy(pos);
   faceViewer(menu.mesh);
   menu.beamLength = 3;
   menu.show(true);
 }
+function goPage(p) { menuPage = p; menu.hover = 0; menu.setItems(MENU_ITEMS(), MENU_TITLE()); }
 function switchMap(step) {
-  const i = mapsList.findIndex((m) => m.id === map.id);
+  const cur = builtinId || map.id;
+  const i = mapsList.findIndex((m) => m.id === cur);
   const n = mapsList[(i + step + mapsList.length) % mapsList.length];
-  if (n && n.id !== map.id) { loadMapById(n.id); live.send({ type: 'active', id: n.id }); }
+  if (n && n.id !== map.id) { leaveEditor(); if (phase === 'edit') phase = 'riding'; loadMapById(n.id); live.send({ type: 'active', id: n.id }); }
 }
+
+// ---------------- my levels / editor ----------------
+// Editing: everything at full detail (a level is small), slope-band colours so the shape reads
+// from above, and no snowfall or rock skirt cluttering the tabletop.
+let editLook = false;
+function setEditDetail(on) {
+  const k = on ? 8 : (Number(settings.detail) || 1);
+  setDetail(k); terrain?.setDetail(k); props?.cull(lastViewer, true);
+  if (terrain) {
+    terrain.skirt.visible = !on;
+    const mode = on ? 'edit' : 'snow';
+    if (terrain.colorMode !== mode) { terrain.colorMode = mode; terrain.recolor(); }
+  }
+  if (editLook && !on && map) scenery.setEnv({ ...map.env, snowfall: settings.snowfall ? map.env.snowfall : 0 });
+  editLook = on;
+}
+function enterEdit(keepView) {
+  phase = 'edit'; liftRide = null; timerOn = false;
+  holdA = holdX = 0; showHold(0);
+  boardGroup.visible = false; looseBoard.visible = false;
+  for (const b of bootMarks) b.visible = false;
+  setEditDetail(true);
+  editor.enter(map, keepView);
+  hud.message('Editor', 'Right trigger: use tool · Left wrist: tools · Grip: move things · Both grips: move the level', 6);
+}
+function leaveEditor() {
+  if (editor && editor.active) { editor.exit(); setEditDetail(false); }
+}
+function openLevel(id, play) {
+  const lv = loadLevel(id);
+  if (!lv) { hud.message('Level not found', '', 2); return; }
+  menu.show(false);
+  leaveEditor();
+  loadSeq++;                         // a built-in map still loading must not land on top of this
+  rigYaw = 0; rig.rotation.set(0, 0, 0); rig.scale.setScalar(1);
+  phase = 'riding';
+  applyMap(levelToMap(lv));          // also puts you on the board at its start
+  if (play) hud.message(map.name, 'B / Y: menu  ·  Back to editor is in there', 4);
+  else enterEdit(false);
+}
+function playFromEditor() {
+  menu.show(false);
+  leaveEditor();
+  saveLevel(map);
+  settleTerrain();
+  rigYaw = 0; rig.rotation.set(0, 0, 0); rig.scale.setScalar(1);
+  phase = 'riding';
+  resetRun();
+  hud.message('Play: ' + map.name, 'B / Y: menu  ·  Back to editor', 4);
+}
+function backToEditor() {
+  if (!map || !map.custom) return;
+  menu.show(false);
+  enterEdit(true);
+}
+function rideMountain() {
+  menu.show(false);
+  leaveEditor();
+  rig.scale.setScalar(1);
+  if (phase === 'edit') { phase = 'riding'; resetRun(); }
+  const id = builtinId || mapsList[0]?.id;
+  if (id) loadMapById(id);
+}
+
 // `step` is +1/-1 when a value row is changed with the stick, 0 when the row is chosen.
 function menuAction(id, step = 0) {
-  const refresh = () => menu.setItems(MENU_ITEMS());
-  switch (id) {
+  const refresh = () => menu.setItems(MENU_ITEMS(), MENU_TITLE());
+  const cut = id.indexOf(':');
+  const verb = cut < 0 ? id : id.slice(0, cut), arg = cut < 0 ? null : id.slice(cut + 1);
+  switch (verb) {
     case 'close': menu.show(false); break;
     case 'respawn': menu.show(false); resetRun(true); break;
     case 'top': menu.show(false); backToTop(); break;
     case 'restart': menu.show(false); resetRun(); break;
+    case 'levels': levelPage = 0; goPage('levels'); break;
+    case 'settings': goPage('settings'); break;
+    case 'back': goPage(menuPage === 'confirm' ? 'levels' : 'main'); break;
+    case 'more': levelPage++; if (levelPage * LEVELS_PER_PAGE >= listLevels().length) levelPage = 0; refresh(); break;
+    case 'new': { const m = newLevel(); openLevel(m.id, false); break; }
+    case 'lv': case 'edit': openLevel(arg, false); break;
+    case 'play': if (arg) openLevel(arg, true); else playFromEditor(); break;
+    case 'del': pendingDelete = listLevels().find((l) => l.id === arg) || null; if (pendingDelete) goPage('confirm'); break;
+    case 'delyes': {
+      if (pendingDelete) {
+        const gone = pendingDelete.id; deleteLevel(gone); pendingDelete = null;
+        if (map && map.id === gone) { rideMountain(); break; }
+      }
+      goPage('levels'); break;
+    }
+    case 'backedit': backToEditor(); break;
+    case 'ride': rideMountain(); break;
     case 'map': switchMap(step || 1); setTimeout(refresh, 600); break;
     case 'recal': menu.show(false); if (controls.calibrate()) { placeHud(); hud.message('Calibrated', 'That pose is now "board flat"', 1.6); } break;
     case 'hud': menu.show(false); placeHud(); break;
@@ -756,7 +905,7 @@ function stepMenuStick() {
   if (!stickArmed || m < 0.7) return;
   stickArmed = false;
   if (Math.abs(sy) >= Math.abs(sx)) menu.moveHover(sy > 0 ? 1 : -1);
-  else { const it = menu.items[menu.hover]; if (it && it.cycle) menuAction(it.id, sx > 0 ? 1 : -1); }
+  else if (!menu.moveSub(sx > 0 ? 1 : -1)) { const it = menu.items[menu.hover]; if (it && it.cycle) menuAction(it.id, sx > 0 ? 1 : -1); }
 }
 const preview = { angle: 0, drag: false, lastX: 0, lastY: 0, yaw: 0.6, pitch: 0.42, dist: 70 };
 // Set while shredShots() is posing the camera itself. The loop would otherwise put the preview
@@ -792,13 +941,15 @@ renderer.setAnimationLoop(() => {
 
   camera.getWorldPosition(tmpV);
   tickFps(dt);
-  lastViewer = inXR && rider ? rider.boardPos : tmpV;
-  if (lifts) lifts.update(dt, inXR && rider ? rider.boardPos : tmpV);
+  const viewer = phase === 'edit' && editor && editor.active ? editor.focus : inXR && rider ? rider.boardPos : tmpV;
+  lastViewer = viewer;
+  if (lifts) lifts.update(dt, viewer);
   // Which terrain tiles draw, and at what detail. Keyed off the viewer rather than the camera,
   // because in XR the camera three.js actually renders with is not this one.
-  terrain?.update(inXR && rider ? rider.boardPos : tmpV);
-  props?.cull(inXR && rider ? rider.boardPos : tmpV);
-  scenery.update(dt, inXR ? rider.boardPos : tmpV, { position: tmpV });
+  terrain?.update(viewer);
+  props?.cull(viewer);
+  scenery.update(dt, viewer, { position: phase === 'edit' ? viewer : tmpV });
+  if (phase === 'edit') { scenery.snow.points.visible = false; scenery.spindrift.points.visible = false; }
   props?.setWind(scenery.wind.t, scenery.wind.gust, scenery.wind.dirX, scenery.wind.dirZ);
   renderer.render(scene, camera);
 });
@@ -828,12 +979,12 @@ function stepVR(dtReal, now) {
       const c = xrControllers[i];
       c.getWorldPosition(tmpV); c.getWorldDirection(tmpV2); tmpV2.negate();
       const hit = menu.point(tmpV, tmpV2, controls.pressed.trigger[i]);
-      for (const p of pointers) p.scale.z = menu.beamLength || 3;
+      for (const p of pointers) p.scale.z = (menu.beamLength || 3) / rig.scale.x;
       if (hit) { chosen = hit; break; }
     }
-    if (!chosen && (controls.pressed.a || controls.pressed.x) && menu.hover >= 0) chosen = menu.items[menu.hover].id;
+    if (!chosen && (controls.pressed.a || controls.pressed.x) && menu.hover >= 0) chosen = menu.current();
     if (chosen) menuAction(chosen);
-  } else if (phase !== 'lift') {
+  } else if (phase !== 'lift' && phase !== 'edit') {
     // Trigger recalibrates "board flat", as it always has (on the lift it skips to the top instead).
     if (controls.pressed.trigger[0] || controls.pressed.trigger[1]) { if (controls.calibrate()) { calibrated = true; placeHud(); hud.message('Calibrated', '', 1.2); } }
   }
@@ -848,6 +999,15 @@ function stepVR(dtReal, now) {
     }
   }
 
+  // The editor owns the rig and the controllers; nothing below (physics, board, legs) runs.
+  if (phase === 'edit') {
+    boardGroup.visible = false;
+    editor.step(dtReal, menu.visible);
+    vignette.update(dtReal, flash * 0.9);
+    audio.update(dtReal, { speed: 0, carving: 0, skidding: 0, grounded: true, tuck: 0, onRail: 0, gust: scenery.wind.gust });
+    hud.update(hudState(), now);
+    return;
+  }
   if (phase === 'lift') { stepLift(dtReal); }
 
   // On foot. The rig IS the body here, so moving the walker moves you -- there is no camera rig
@@ -1008,7 +1168,7 @@ window.shredCam = (o = {}) => { Object.assign(preview, o); if (o.at === null) pr
 // Real preset from pictures alone kept producing confident statements about which mesh or which
 // shadow map was in use that turned out to be wrong in both directions.
 window.shredRefs = () => ({ scene, renderer, scenery, terrain, props, lifts, settings, live, map, nearby, groundAt: heightAt,
-  rig, walker, rider, controls, looseBoard, menu, get slowMo() { return slowMo; }, get checkpoint() { return checkpoint; }, get hudMsg() { return hud.msg; }, get holdRing() { return holdRing.visible; }, get rigYaw() { return rigYaw; }, get liftRide() { return liftRide; }, get phase() { return phase; }, set phase(p) { phase = p; }, get walkFrames() { return walkFrames; }, get inXR() { return inXR; } });
+  rig, walker, rider, controls, looseBoard, menu, get slowMo() { return slowMo; }, get checkpoint() { return checkpoint; }, get hudMsg() { return hud.msg; }, get holdRing() { return holdRing.visible; }, get rigYaw() { return rigYaw; }, get liftRide() { return liftRide; }, get phase() { return phase; }, set phase(p) { phase = p; }, get walkFrames() { return walkFrames; }, get inXR() { return inXR; }, editor, menuAction, levels: { listLevels, loadLevel, deleteLevel }, version: VERSION, get menuPage() { return menuPage; } });
 
 // Walking is the one mode with no way to check it from a desktop: it only runs in XR, and the bug
 // that shipped twice was invisible from outside -- the rig moved and something else moved it back.

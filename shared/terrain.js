@@ -603,6 +603,7 @@ export class Terrain {
     const snwA = c.geo.attributes.aSnow;
     snwA.array[i * 2] = piste; snwA.array[i * 2 + 1] = crust;
     if (this.colorMode === 'slope') slopeBandColor(slope, _c);
+    else if (this.colorMode === 'edit') editColor(slope, H[g], _n, _c);
     else {
       // OFF-PISTE SHOWS ITS SHAPE, GROOMED SNOW HIDES IT. A machine fills the hollows and cuts
       // the crests, which is the entire reason a piste is comfortable and the reason it reads
@@ -705,6 +706,19 @@ export class Terrain {
 
 // Editor overlay: steepness bands (green flat -> blue -> amber -> red -> dark rock).
 const BANDS = [[6, 0xdcfce7], [12, 0xbfdbfe], [20, 0x93c5fd], [28, 0x60a5fa], [35, 0xfde68a], [42, 0xfb923c], [50, 0xef4444], [90, 0x7f1d1d]];
+// The in-VR editor's look: a model of the hill rather than a photo of it. Steepness bands in
+// colours that read against the sky, a fixed hillshade so every bump has a light and a dark side
+// whichever way you turn the table, and a faint contour every 2 m of height.
+const EDIT_BANDS = [[8, 0x9be3b0], [16, 0x8fb8f0], [26, 0x6d8fd6], [35, 0xe9c46a], [45, 0xf08a5d], [90, 0xc0504d]];
+function editColor(slopeDeg, y, n, out) {
+  let hex = 0xc0504d;
+  for (const [lim, c] of EDIT_BANDS) if (slopeDeg < lim) { hex = c; break; }
+  out.setHex(hex);
+  const shade = 0.62 + 0.38 * Math.max(0, (n[0] * -0.45 + n[1] * 0.8 + n[2] * -0.4) / 1.0);
+  const f = y / 2 - Math.floor(y / 2);
+  const contour = f < 0.1 || f > 0.9 ? 0.82 : 1;
+  out.r *= shade * contour; out.g *= shade * contour; out.b *= shade * contour;
+}
 function slopeBandColor(slopeDeg, out) {
   for (const [lim, hex] of BANDS) if (slopeDeg < lim) { out.setHex(hex); return; }
   out.setHex(0x7f1d1d);

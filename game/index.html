@@ -7,7 +7,8 @@
 <link rel="icon" href="../favicon.svg" type="image/svg+xml" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-<link rel="stylesheet" href="./game.css?v=1" />
+<link rel="stylesheet" href="./game.css?v=3" />
+<meta name="shred-version" content="2026.12.18-editor" />
 <script type="importmap">
 { "imports": { "three": "../vendor/three/three.module.js", "three/addons/": "../vendor/jsm/" } }
 </script>
@@ -16,47 +17,23 @@
 <canvas id="c"></canvas>
 
 
-<header class="topbar">
-  <div class="brand"><span class="logo"></span>Shred VR</div>
+<main id="entry" class="entry">
+  <div class="entry-card">
+    <div class="brand big"><span class="logo"></span>Shred VR</div>
+    <p class="tag">Your controllers are your feet. Ride the mountain, or build your own levels in VR.</p>
+    <button id="vrBtn" class="btn primary huge">Enter VR</button>
+    <div class="entry-links"><button id="btnHelp" class="linkbtn">How to play</button><span>·</span><button id="btnSettings" class="linkbtn">Settings</button></div>
+  </div>
+  <div class="ver">v<span id="ver">2026.12.18-editor</span></div>
+</main>
+
+<!-- Desktop-only readouts the game still writes to; kept out of sight to keep the page simple. -->
+<div hidden>
   <span id="fps" class="pill fps" hidden>— fps</span>
-  <div class="mapbar">
-    <select id="mapSelect" aria-label="Map"></select>
-    <span id="mapName" class="hidden"></span>
-    <span id="mapDiff" class="pill diff green">green</span>
-    <span id="live" class="pill live off">Connecting</span>
-  </div>
-  <div class="actions">
-    <button id="btnRestart" class="btn ghost" title="Restart the run">Restart</button>
-    <button id="btnHelp" class="btn ghost" title="How it works">Controls</button>
-    <button id="btnSettings" class="btn ghost" title="Settings">Settings</button>
-    <button id="vrBtn" class="btn primary">Enter VR</button>
-  </div>
-</header>
-
-<div class="hud">
-  <div class="speed"><span id="speed">0</span><small>km/h</small></div>
-  <div class="stats">
-    <div class="time"><span id="time">0:00.00</span><small id="best"></small></div>
-    <div class="row"><span id="gforce">0.0 g</span><span id="air"></span></div>
-    <div class="edge"><span class="lbl">heel</span><div class="edge-track"><div id="edgeFill" class="edge-fill"></div><i></i></div><span class="lbl">toe</span></div>
-  </div>
-</div>
-
-<div id="onboard" class="onboard" hidden>
-  <div class="onboard-card">
-    <h2>Your controllers are your feet</h2>
-    <p>Not a metaphor. Wherever you hold the controllers is exactly where the bindings are, and the board is the rigid thing spanning between them. You can lift it, stand it on edge, swing the nose round, press the tail down &mdash; anywhere in space.</p>
-    <ol>
-      <li><b>Hold them low</b>, roughly where your feet would be. The snow ends up at that height, so you will be close to the board. That is the point.</li>
-      <li><b>To set off</b>, point the nose down the hill and you will simply start to slide. Or set an edge across the slope and shove the board sideways under you: the edge will not slide, so you go the other way instead.</li>
-      <li><b>To turn</b>, roll the board onto an edge <em>and swing it round</em>. Swinging it opens an angle between where the board points and where you are going, and the edge grips that and drags you round. Tilt without swinging and you run almost straight, exactly as a real board does.</li>
-      <li><b>To stop</b>, swing the board across your direction of travel and lean it into the hill.</li>
-      <li><b>To jump</b>, drive the board down into the snow with your feet. The snow will not move, so you go up instead.</li>
-      <li><b>Hold either grip for slow motion</b> when a landing is coming at you faster than you can think.</li>
-    </ol>
-    <p class="warn">The world never turns you. Your heading is your body's heading in the room, so a big turn means physically swinging round &mdash; the same thing your body does on a real board.</p>
-    <div class="row"><button id="onboardGo" class="btn primary">Enter VR</button></div>
-  </div>
+  <select id="mapSelect" aria-label="Map"></select><span id="mapName"></span><span id="mapDiff"></span><span id="live"></span>
+  <button id="btnRestart"></button>
+  <span id="speed">0</span><span id="time">0:00.00</span><small id="best"></small><span id="gforce"></span><span id="air"></span><div id="edgeFill"></div>
+  <div id="onboard" hidden><button id="onboardGo"></button></div>
 </div>
 
 <div id="msgWrap" class="msg"><div id="msg"></div><div id="msgSub"></div></div>
@@ -103,49 +80,30 @@
 </aside>
 
 <aside id="help" class="drawer">
-  <div class="drawer-head"><h2>Controls</h2><button id="btnCloseHelp" class="btn icon" aria-label="Close">✕</button></div>
+  <div class="drawer-head"><h2>How to play</h2><button id="btnCloseHelp" class="btn icon" aria-label="Close">✕</button></div>
   <div class="drawer-body">
     <section>
-      <h3>Buttons</h3>
+      <h3>Riding</h3>
       <ul class="keys">
-        <li><b>Start</b> You always start on the board, riding: first load, respawn, restart and the top of a lift.</li>
-        <li><b>Hold A (1 s)</b> Respawn at your last checkpoint (the top of the last lift you rode, or the start), clock kept. A ring fills while you hold; let go to cancel. A tap does nothing.</li>
-        <li><b>Hold X (1 s)</b> Back to the top: the top of the lift nearest you (on a map with no lifts, a restart).</li>
-        <li><b>B or Y</b> Menu: Resume, Respawn, Back to the top, Restart run, Map, Recalibrate, Recentre, Stance, Realism, Vignette. Point and pull the trigger, or use either stick up/down and press A or X. Stick left/right changes a value (e.g. the map).</li>
-        <li><b>Trigger</b> Recalibrate "board flat" (on a lift: skip to the top) &middot; <b>Grip</b> slow motion. Unchanged from before.</li>
-        <li><b>Chairlifts</b> Ride into a lift's bottom station and you are on the chair automatically, at any speed. Steady ride, no camera turning; at the top you are dropped facing downhill, already rolling.</li>
+        <li><b>Feet</b> Hold the controllers low, where your feet would be. The board spans between them: swing it to turn, roll your wrists onto an edge, push it down to jump.</li>
+        <li><b>Hold A</b> Respawn &middot; <b>Hold X</b> Back to the top of the nearest lift</li>
+        <li><b>B / Y</b> Menu &middot; <b>Grip</b> Slow motion &middot; <b>Trigger</b> Recalibrate "board flat"</li>
+        <li><b>Lifts</b> Ride into the bottom station and the chair takes you up.</li>
       </ul>
     </section>
     <section>
-      <h3>Riding: the board is between your hands</h3>
+      <h3>Level editor (Menu &rarr; My Levels)</h3>
       <ul class="keys">
-        <li><b>Position</b> Each controller is a binding. Move your hands and the board moves with them, in all three dimensions. Lift it and you are in the air.</li>
-        <li><b>Calibration</b> The first pose you hold becomes "board flat". Pull a trigger any time to re-take it, or use the menu.</li>
-        <li><b>Setting off</b> Nothing special happens here, and that is the point. Every force comes from the velocity of the board's contact patch, which is your speed <em>plus whatever your feet are doing</em>. Shove a dug-in edge and the snow shoves you back. Point the nose downhill and gravity does it.</li>
-        <li><b>Turning</b> Roll onto an edge and swing the board through the arc. Swing harder than that edge angle can hold and it washes out. There is no steering assist of any kind.</li>
-        <li><b>Carving versus skidding</b> Both turn you. A carve costs about a thirtieth as much speed per degree of direction change, so a skidded run arrives slow and a carved one arrives fast. That is the difference you are riding for.</li>
-        <li><b>Stopping</b> Put the board across your travel and roll it into the hill.</li>
-        <li><b>Jumping</b> The same contact rule read backwards. Drive the board down, the snow will not move, so your body goes up. Nothing is scripted and nothing is capped except against tracking glitches.</li>
-        <li><b>Your body</b> You have one. Hold the board over your head and it lifts off the snow rather than burying you in it.</li>
-        <li><b>Nose and tail</b> The board only touches where it touches. Press the nose in to plough and scrub speed; sit back and the nose lifts clear.</li>
-        <li><b>Slow motion</b> Hold either grip. Everything slows but the clock keeps running in real time, so it buys you control, not a better result. It is what makes a hand-driven landing catchable.</li>
-        <li><b>Hand tracking</b> Pinch index for the trigger, middle for the menu, ring finger held (right = A, left = X) for respawn / back to the top, little finger for slow motion.</li>
+        <li><b>Right trigger</b> Use the tool where the ray hits the snow</li>
+        <li><b>Left wrist</b> Tool palette: point at it and pull the trigger</li>
+        <li><b>Right stick</b> Up/down brush size &middot; left/right tree density</li>
+        <li><b>Grip</b> Grab and move an object (or drag the level) &middot; <b>Both grips</b> Move, turn and scale the level</li>
+        <li><b>X</b> Undo &middot; <b>PLAY</b> Ride it now; Menu &rarr; Back to editor returns</li>
       </ul>
-    </section>
-    <section>
-      <h3>On a desktop browser</h3>
-      <p>You cannot ride here, and that is deliberate &mdash; there is no sensible way to map two freely-moving feet onto a mouse. This page is a preview of the map you are editing: drag to look, scroll to zoom. Put the headset on to ride.</p>
-    </section>
-    <section>
-      <h3>Physics notes</h3>
-      <p>The rider is a point mass and the board is a rigid plate held wherever your hands are. The only thing joining them is the contact patch, and every force is computed from <em>its</em> velocity rather than yours. That one choice is why skating off the mark, ollies, carving and hockey stops all work without any of them being written as a feature.</p>
-      <p>An edge supplies grip of about tan(edge angle) times the load on the board, saturating where snow shears. Force builds with the slip angle between the board and your travel, on the same saturating curve a tyre has, and falls away once the board is washing. A board tilted to that angle is bent into an arc of 8&nbsp;m × cos(edge), and the tip of that bent edge already meets the snow slightly off centre, which is why a tilted board starts to come round before you swing it. A loaded board stores the bend and gives it back when you let the edge go.</p>
-      <p>Everything that costs you speed acts against your direction of travel, never along the board: friction, snow you plough aside (which grows with the square of your speed), and the drag induced by the edge force itself. That last one is why nothing you do with your hands can ever make you faster on the flat.</p>
-      <p>Base friction runs 0.03 to 0.08 by snow type, air drag is quadratic, and a board ploughing at an angle costs extra speed. Nothing ends a run. Trees stop you dead and you have to get going again, which costs more than a reset screen ever did.</p>
     </section>
   </div>
 </aside>
 
-<script type="module" src="./main.js?v=2"></script>
+<script type="module" src="./main.js?v=3"></script>
 </body>
 </html>

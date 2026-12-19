@@ -92,14 +92,17 @@ export function fmtTime(t) {
   return `${m}:${s.toFixed(2).padStart(5, '0')}`;
 }
 
-// A big, pointable menu. Items: [{id,label,value?}] laid out as rows; controllers point + trigger.
+// A big, pointable menu. Items: [{id, label, value?, cycle?, buttons?}] laid out as big rows.
+// A row with `buttons` (e.g. a level: Edit / Play / Delete) has its own small buttons on the right;
+// stick left/right moves between them. Controllers point + trigger, or stick + A/X.
+const MW = 900, MH = 1000;
 export class VrMenu {
   constructor() {
-    this.panel = new CanvasPanel(900, 1000, 1.1);
+    this.panel = new CanvasPanel(MW, MH, 1.0);
     this.mesh = this.panel.mesh;
     this.mesh.material.depthTest = true;
-    this.items = []; this.hover = -1; this.visible = false; this.beamLength = 3;
-    this.title = 'Shred VR';
+    this.items = []; this.hover = -1; this.sub = 0; this.visible = false; this.beamLength = 3;
+    this.title = 'Shred VR'; this.note = '';
     this.mesh.visible = false;
     this.raycaster = new THREE.Raycaster();
     this.pointer = new THREE.Mesh(new THREE.CylinderGeometry(0.003, 0.003, 1, 5), new THREE.MeshBasicMaterial({ color: 0x9ae6ff, transparent: true, opacity: 0.7 }));
@@ -109,60 +112,96 @@ export class VrMenu {
     this.dot = new THREE.Mesh(new THREE.SphereGeometry(0.012, 10, 8), new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false }));
     this.dot.renderOrder = 60; this.dot.visible = false;
   }
-  setItems(items, title) {
-    this.items = items; if (title) this.title = title;
+  setItems(items, title, note) {
+    this.items = items; if (title) this.title = title; if (note !== undefined) this.note = note;
     if (this.hover >= items.length) this.hover = items.length - 1;
+    this.sub = 0;
     this.draw();
   }
   // Thumbstick navigation: move the highlight up (-1) or down (+1), wrapping.
   moveHover(d) {
     const n = this.items.length; if (!n) return;
     this.hover = this.hover < 0 ? (d > 0 ? 0 : n - 1) : (this.hover + d + n) % n;
+    this.sub = 0;
     this.draw();
   }
-  show(v) { this.visible = v; this.mesh.visible = v; this.pointer.visible = v; this.dot.visible = false; if (v) { this.hover = 0; this.draw(); } }
+  // Stick left/right on a row with buttons: move between them. Returns false if the row has none.
+  moveSub(d) {
+    const it = this.items[this.hover];
+    if (!it || !it.buttons) return false;
+    this.sub = (this.sub + d + it.buttons.length) % it.buttons.length;
+    this.draw();
+    return true;
+  }
+  // What A/X would choose right now.
+  current() {
+    const it = this.items[this.hover]; if (!it) return null;
+    return it.buttons ? it.buttons[Math.max(0, this.sub)].id : it.id;
+  }
+  show(v) { this.visible = v; this.mesh.visible = v; this.pointer.visible = v; this.dot.visible = false; if (v) { this.hover = 0; this.sub = 0; this.draw(); } }
   layout() {
-    const rows = [], x0 = 60, y0 = 130, w = 780, h = 70, gap = 10;
-    this.items.forEach((it, i) => rows.push({ x: x0, y: y0 + i * (h + gap), w, h, it, i }));
+    const rows = [], x0 = 50, y0 = 140, w = 800, n = this.items.length;
+    const h = n > 7 ? 82 : 100, gap = n > 7 ? 10 : 14;
+    this.items.forEach((it, i) => {
+      const r = { x: x0, y: y0 + i * (h + gap), w, h, it, i, btns: [] };
+      if (it.buttons) {
+        const bw = 150, bh = h - 20;
+        it.buttons.forEach((b, k) => { const bx = x0 + w - 12 - (it.buttons.length - k) * (bw + 10) + 10; r.btns.push({ x: bx, y: r.y + 10, w: bw, h: bh, b, k }); });
+      }
+      rows.push(r);
+    });
     return rows;
   }
   draw() {
-    const { g } = this.panel, W = 900, H = 1000;
+    const { g } = this.panel, W = MW, H = MH;
     this.panel.clear();
-    g.fillStyle = 'rgba(10,16,30,0.9)'; roundRect(g, 0, 0, W, H, 36); g.fill();
-    g.strokeStyle = 'rgba(255,255,255,0.14)'; g.lineWidth = 3; roundRect(g, 2, 2, W - 4, H - 4, 34); g.stroke();
-    g.fillStyle = '#fff'; g.font = '800 54px Inter, system-ui, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'alphabetic';
-    g.fillText(this.title, 60, 90);
+    g.fillStyle = 'rgba(10,16,30,0.92)'; roundRect(g, 0, 0, W, H, 40); g.fill();
+    g.strokeStyle = 'rgba(255,255,255,0.16)'; g.lineWidth = 3; roundRect(g, 2, 2, W - 4, H - 4, 38); g.stroke();
+    g.fillStyle = '#fff'; g.font = '800 58px Inter, system-ui, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'alphabetic';
+    g.fillText(this.title, 50, 95);
     for (const r of this.layout()) {
-      const hov = r.i === this.hover;
-      g.fillStyle = hov ? 'rgba(56,189,248,0.9)' : 'rgba(255,255,255,0.08)';
-      roundRect(g, r.x, r.y, r.w, r.h, 20); g.fill();
-      g.fillStyle = hov ? '#04121f' : '#fff'; g.font = '700 34px Inter, system-ui, sans-serif'; g.textAlign = 'left';
-      g.fillText(r.it.label, r.x + 30, r.y + 47);
-      if (r.it.value != null) {
-        g.textAlign = 'right'; g.fillStyle = hov ? '#04121f' : 'rgba(255,255,255,0.7)'; g.font = '600 30px Inter, system-ui, sans-serif';
-        g.fillText(String(r.it.value), r.x + r.w - 30, r.y + 46);
+      const hov = r.i === this.hover, it = r.it;
+      const base = it.danger ? 'rgba(239,68,68,0.25)' : it.accent ? 'rgba(34,197,94,0.22)' : 'rgba(255,255,255,0.08)';
+      const lit = it.danger ? 'rgba(239,68,68,0.95)' : it.accent ? 'rgba(74,222,128,0.95)' : 'rgba(56,189,248,0.95)';
+      g.fillStyle = hov && !r.btns.length ? lit : hov ? 'rgba(255,255,255,0.16)' : base;
+      roundRect(g, r.x, r.y, r.w, r.h, 24); g.fill();
+      g.fillStyle = hov && !r.btns.length ? '#04121f' : '#fff';
+      g.font = (r.h < 90 ? '700 36px' : '700 42px') + ' Inter, system-ui, sans-serif'; g.textAlign = 'left';
+      g.fillText(it.label, r.x + 32, r.y + r.h / 2 + 14);
+      if (it.value != null) {
+        g.textAlign = 'right'; g.fillStyle = hov ? '#04121f' : 'rgba(255,255,255,0.7)'; g.font = '600 34px Inter, system-ui, sans-serif';
+        g.fillText(String(it.value), r.x + r.w - 32, r.y + r.h / 2 + 12);
+      }
+      for (const b of r.btns) {
+        const on = hov && b.k === this.sub;
+        g.fillStyle = on ? (b.b.danger ? '#ef4444' : b.b.accent ? '#4ade80' : '#38bdf8') : (b.b.danger ? 'rgba(239,68,68,0.3)' : b.b.accent ? 'rgba(74,222,128,0.3)' : 'rgba(255,255,255,0.14)');
+        roundRect(g, b.x, b.y, b.w, b.h, 18); g.fill();
+        g.fillStyle = on ? '#04121f' : '#fff'; g.font = '700 32px Inter, system-ui, sans-serif'; g.textAlign = 'center';
+        g.fillText(b.b.label, b.x + b.w / 2, b.y + b.h / 2 + 11);
       }
     }
-    g.fillStyle = 'rgba(255,255,255,0.45)'; g.font = '500 22px Inter, system-ui, sans-serif'; g.textAlign = 'center';
-    g.fillText('Point + trigger, or stick ▲▼ and A / X  ·  stick ◀▶ changes a value  ·  B / Y closes', W / 2, H - 30);
+    g.fillStyle = 'rgba(255,255,255,0.5)'; g.font = '500 26px Inter, system-ui, sans-serif'; g.textAlign = 'center';
+    g.fillText(this.note || 'Point + trigger  ·  or stick and A / X  ·  B / Y closes', W / 2, H - 34);
     this.panel.commit();
   }
-  // Ray from a controller (world space). Returns the clicked item id if `click`.
+  // Ray from a controller (world space). Returns the clicked id if `click`.
   point(origin, dir, click) {
     if (!this.visible) return null;
     this.raycaster.set(origin, dir);
     const hit = this.raycaster.intersectObject(this.mesh, false)[0];
-    let hover = this.hover;
+    let hover = this.hover, sub = this.sub;
     if (hit) {
       hover = -1;
-      const uv = hit.uv; const px = uv.x * 900, py = (1 - uv.y) * 1000;
-      for (const r of this.layout()) if (px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h) hover = r.i;
+      const uv = hit.uv; const px = uv.x * MW, py = (1 - uv.y) * MH;
+      for (const r of this.layout()) if (px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h) {
+        hover = r.i; sub = 0;
+        for (const b of r.btns) if (px >= b.x && px <= b.x + b.w) sub = b.k;
+      }
       this.dot.position.copy(hit.point); this.dot.visible = true;
       this.beamLength = hit.distance;
     } else { this.dot.visible = false; this.beamLength = 3; }
-    if (hover !== this.hover) { this.hover = hover; this.draw(); }
-    if (click && hit && hover >= 0) return this.items[hover].id;
+    if (hover !== this.hover || sub !== this.sub) { this.hover = hover; this.sub = sub; this.draw(); }
+    if (click && hit && hover >= 0) return this.current();
     return null;
   }
 }

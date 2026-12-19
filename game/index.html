@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
 <link rel="stylesheet" href="./game.css?v=3" />
-<meta name="shred-version" content="2026.12.18-editor" />
+<meta name="shred-version" content="2026.12.19-fly" />
 <script type="importmap">
 { "imports": { "three": "../vendor/three/three.module.js", "three/addons/": "../vendor/jsm/" } }
 </script>
@@ -24,7 +24,7 @@
     <button id="vrBtn" class="btn primary huge">Enter VR</button>
     <div class="entry-links"><button id="btnHelp" class="linkbtn">How to play</button><span>·</span><button id="btnSettings" class="linkbtn">Settings</button></div>
   </div>
-  <div class="ver">v<span id="ver">2026.12.18-editor</span></div>
+  <div class="ver">v<span id="ver">2026.12.19-fly</span></div>
 </main>
 
 <!-- Desktop-only readouts the game still writes to; kept out of sight to keep the page simple. -->
@@ -96,6 +96,7 @@
       <ul class="keys">
         <li><b>Right trigger</b> Use the tool where the ray hits the snow</li>
         <li><b>Left wrist</b> Tool palette: point at it and pull the trigger</li>
+        <li><b>Left stick</b> Fly where you look (look up to rise) &middot; hold the left trigger for 3&times; speed</li>
         <li><b>Right stick</b> Up/down brush size &middot; left/right tree density</li>
         <li><b>Grip</b> Grab and move an object (or drag the level) &middot; <b>Both grips</b> Move, turn and scale the level</li>
         <li><b>X</b> Undo &middot; <b>PLAY</b> Ride it now; Menu &rarr; Back to editor returns</li>
@@ -104,6 +105,6 @@
   </div>
 </aside>
 
-<script type="module" src="./main.js?v=3"></script>
+<script type="module" src="./main.js?v=4"></script>
 </body>
 </html>

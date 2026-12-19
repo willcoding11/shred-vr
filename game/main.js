@@ -23,7 +23,7 @@ const DEFAULTS = {
   regular: true, vignette: 0.6, realism: 'real', shadows: true, snowfall: true, legRate: 13, relief: 1, quality: 'fast', detail: 1,
   rollGain: 1.0, smoothing: 0.06, sound: true, pixelRatio: 1, boardLength: 1.5, slowMoScale: 0.35,
 };
-export const VERSION = '2026.12.18-editor';
+export const VERSION = '2026.12.19-fly';
 const settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('shred.settings') || '{}') };
 const saveSettings = () => localStorage.setItem('shred.settings', JSON.stringify(settings));
 const $ = (id) => document.getElementById(id);
@@ -1003,7 +1003,8 @@ function stepVR(dtReal, now) {
   if (phase === 'edit') {
     boardGroup.visible = false;
     editor.step(dtReal, menu.visible);
-    vignette.update(dtReal, flash * 0.9);
+    // a subtle vignette while flying, for comfort (scaled by the comfort setting, never zero)
+    vignette.update(dtReal, Math.min(1, flash * 0.9 + editor.flyAmount * (0.25 + settings.vignette * 0.35)));
     audio.update(dtReal, { speed: 0, carving: 0, skidding: 0, grounded: true, tuck: 0, onRail: 0, gust: scenery.wind.gust });
     hud.update(hudState(), now);
     return;

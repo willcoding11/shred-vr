@@ -36,6 +36,7 @@ const GRID = [
   ['undo', 'view', 'play', 'play'],
 ];
 const PW = 512, PH = 640;
+const Y_UP = new THREE.Vector3(0, 1, 0);
 const TREE_TYPES = ['pine', 'pine', 'fir'];
 const isTree = (t) => t === 'pine' || t === 'fir' || t === 'birch';
 
@@ -86,6 +87,8 @@ export class Editor {
     this.dirty = { props: false, kick: null, lifts: false, markers: false, save: false };
     this.syncT = 0; this.saveT = 0; this.stickT = 0;
     this.view = null;            // rig transform, remembered across Play
+    this.flyV = new THREE.Vector3();   // current fly velocity, world m/s
+    this.flyAmount = 0;          // 0..1, how hard you are flying (drives the comfort vignette)
     this._ray = new THREE.Raycaster();
     this._o = new THREE.Vector3(); this._d = new THREE.Vector3(); this._v = new THREE.Vector3(); this._v2 = new THREE.Vector3();
 
@@ -140,6 +143,7 @@ export class Editor {
     if (fresh) { this.undoStack = []; this.liftBase = null; this.view = null; }
     if (!map._kick) composeKick(map);
     this.grab = this.pan = this.two = this.stroke = null;
+    this.flyV.set(0, 0, 0); this.flyAmount = 0;
     if (keepView && this.view) this.restoreView();
     else this.tableView();
     this.ring.visible = false; this.beam.visible = false;
@@ -224,8 +228,10 @@ export class Editor {
     rig.updateMatrixWorld(true);
 
     const gripL = controls.buttons.grip[0], gripR = controls.buttons.grip[1];   // indexed by hand: 0 left, 1 right
-    // ---- two hands: move / turn / scale the level ----
-    if (gripL && gripR && controls.hands[0] && controls.hands[1]) {
+    // ---- fly: left stick, along where the left controller points ----
+    const flying = this.fly(dt, controls.buttons.trigger[0]);
+    // ---- two hands: move / turn / scale the level (only with the stick idle) ----
+    if (!flying && gripL && gripR && controls.hands[0] && controls.hands[1]) {
       this.endStroke(); this.dropGrab(); this.pan = null;
       this.twoHand();
       this.beam.visible = false; this.ring.visible = false;
@@ -280,6 +286,8 @@ export class Editor {
     } else if (gripPressR && this.hover && !this.hover.tree) {
       this.pushUndo(false);
       this.grab = this.hover;
+    } else if (flying) {
+      this.pan = null;                 // grip-drag only with the stick idle
     } else if (!this.pan && (gripPressR || gripPressL)) {
       const h = gripPressR ? 1 : 0;
       if (controls.hands[h]) this.pan = { h, w: rig.localToWorld(controls.hands[h].pos.clone()) };
@@ -300,6 +308,50 @@ export class Editor {
       else this.endStroke();
     }
     this.drawCursor(hit);
+  }
+
+  // ---------------- flying ----------------
+  // Left stick: forward/back along where your HEAD is looking, up and down included (look up and
+  // push to rise); left/right strafes. Speed follows the view scale, ramps in and out, and holding
+  // the left trigger triples it. You cannot go under the snow.
+  fly(dt, boost) {
+    const { controls, xrControllers, rig, camera } = this.ctx;
+    const st = controls.sticks[0];
+    const fx = Math.abs(st.x) > 0.15 ? st.x : 0, fy = Math.abs(st.y) > 0.15 ? st.y : 0;
+    const active = !!(fx || fy) && !!controls.hands[0];
+    const S = this.S;
+    const target = this._v.set(0, 0, 0);
+    if (active) {
+      const dir = camera.getWorldDirection(this._v2).normalize();   // a camera's world direction is its gaze
+      const right = new THREE.Vector3().crossVectors(dir, Y_UP);
+      if (right.lengthSq() < 1e-4) right.set(1, 0, 0).applyAxisAngle(Y_UP, rig.rotation.y); else right.normalize();
+      const speed = Math.max(6, 1.4 * S) * (boost ? 3 : 1);      // world m/s: ~1.4 m/s perceived at the table
+      target.addScaledVector(dir, -fy * speed).addScaledVector(right, fx * speed);
+    }
+    // smooth ramp, quicker to stop than to start
+    this.flyV.lerp(target, Math.min(1, dt * (active ? 3.5 : 6)));
+    if (this.flyV.lengthSq() < 1e-6 * S * S) this.flyV.set(0, 0, 0);
+    const vmax = Math.max(6, 1.4 * S);
+    this.flyAmount = Math.min(1, this.flyV.length() / vmax);
+    if (this.flyAmount > 0) {
+      rig.position.addScaledVector(this.flyV, dt);
+      rig.updateMatrixWorld(true);
+      this.clampFloor();
+    }
+    return active;
+  }
+  // Keep the head above the snow: 1.2 m at life size, a few cm (perceived) at the table.
+  clampFloor() {
+    const { rig, camera } = this.ctx, m = this.map, b = bounds(m);
+    camera.getWorldPosition(this._v2);
+    const x = THREE.MathUtils.clamp(this._v2.x, b.minX, b.maxX), z = THREE.MathUtils.clamp(this._v2.z, b.minZ, b.maxZ);
+    const floor = heightAt(m, x, z) + Math.max(1.2, 0.12 * this.S);
+    if (this._v2.y < floor) { rig.position.y += floor - this._v2.y; rig.updateMatrixWorld(true); this.flyV.y = Math.max(0, this.flyV.y); }
+  }
+  headClearance() {
+    const { camera } = this.ctx; this.ctx.rig.updateMatrixWorld(true);
+    camera.getWorldPosition(this._v2);
+    return this._v2.y - heightAt(this.map, this._v2.x, this._v2.z);
   }
 
   // ---------------- view manipulation ----------------
@@ -381,7 +433,7 @@ export class Editor {
     g.fillText(sub, 20, 76);
     g.textAlign = 'right'; g.fillStyle = 'rgba(255,255,255,0.45)'; g.font = '600 18px Inter, system-ui, sans-serif';
     g.fillText((this.map?.name || '').slice(0, 18), PW - 20, 40);
-    g.fillText('grip: move · X: undo', PW - 20, 72);
+    g.fillText('L stick: fly (L trigger: fast) · X: undo', PW - 20, 72);
     for (const b of this.layout()) {
       const sel = b.id === this.tool || (b.id === 'treemode' && this.tool === 'trees' && this.treeErase);
       const hov = b.id === this.palHover;
